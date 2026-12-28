@@ -1,4 +1,4 @@
-# Finamp+ status (started and last updated 2026-11-09)
+# Finamp+ status (started 2026-11-09, last updated 2026-12-28)
 
 Working notes for this fork. This repository is public: no server addresses, account IDs, keys or log contents here.
 
@@ -68,7 +68,17 @@ The skip relies on Jellyfin giving a playlist a new Etag whenever its tracks cha
 
 Reviews: Codex and an independent agent (standing in for claude-checker, which isn't on the devbox) reviewed it, then rechecked three times. They found 8 bugs and 3 concerns: an interrupted or empty check recording `ok`; an edit during the check counting as a miss; a 5 s startup delay; a gap at the end of a run; a resync lost if the app closed within 10 s; a joined run confirming or dropping results; a user sync in the first 10 s going unnoticed. All were fixed, and both reviewers confirmed the final version with nothing open.
 
-To check after 1.6.102: in an uploaded log, the first automatic resync should end with `Playlist skip checked on Jellyfin 12.4.0: …`, and later ones should show `Left out N unchanged playlists.` again.
+Confirmed working on 2026-12-28, from an uploaded log covering 28 November to 28 December (phone time):
+
+| Automatic resync | Result | Time |
+|---|---|---|
+| 19 December | Full check: `Playlist skip checked on Jellyfin 12.4.0: all 334 unchanged playlists really were.` | 4 min 48 s |
+| 21, 22, 23, 26 and 27 December | `Left out 334 unchanged playlists.` each time, with no `/Playlists/{id}/Items` requests | about 2–5 s each |
+| 24 December | Full sync, nothing left out: Jellyfin's version couldn't be read | about 8 min 20 s |
+
+- No `turned off`, `not confirmed` or `changed without a new etag` lines. The log starts on 28 November, so it doesn't show the first check after the update.
+- On 24 December the phone's connection was dropping, and reading the version timed out after 5 s. Checking everything is the intended fallback, but it has two side effects: a weak connection when the app opens sets off the slow sync, and that sync restarts the 7-day timer without checking the Etags. So the next full check is due from 31 December, not 26 December.
+- Possible small fix, not planned: when the version can't be read, leave the resync for next time. Only worth doing if slow syncs get noticed.
 
 Evidence for relying on the Etag:
 
@@ -92,9 +102,8 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 
 ## To check next
 
-- On 1.6.102, the first automatic resync is a full check that confirms the Etag: look for `Playlist skip checked on Jellyfin 12.4.0: …` (or `Playlist skip turned off: …` / `not confirmed`). From the second one on (at least 12 hours later), look for `Left out N unchanged playlists.` N should be near 249, and `/Playlists/{id}/Items` requests should drop to about 48.
-- If N is near 0, find which condition fails. The most likely causes are the Etag not confirmed yet, `mostlyEqual` differing, or the stored links not matching the track count.
-- Checked 2026-11-10: the 9 November upload covers about 22 hours on 1.6.101 (9 November 06:28 to 10 November 04:52, phone time) and has no automatic resync in it, so there's no `Left out N` line yet. No 1.6.101 log with a resync is needed any more: the check above replaces it on 1.6.102.
+- Nothing open for the playlist skip: it was confirmed on 2026-12-28 (see 1.6.102 above). The next weekly full check, due from 31 December, should log `Playlist skip checked on Jellyfin 12.4.0: …` again.
+- If `Left out N unchanged playlists.` ever shows N near 0, find which condition fails. The most likely causes are the Etag not confirmed yet, `mostlyEqual` differing, or the stored links not matching the track count.
 
 ## What the logs showed (reviewed 2026-11-09)
 
