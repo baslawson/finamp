@@ -928,8 +928,11 @@ class AudioPlayer {
     final pluginLoadRequest = _pluginLoadRequest;
     if (_playlist.children.isEmpty) return null;
     if (_active) {
+      final platform = await _platform;
+      // Finamp+: a newer request came while waiting, and does it from here.
+      pluginLoadRequest?.checkInterruption();
       return await _load(
-        await _platform,
+        platform,
         _playlist,
         initialSeekValues: pluginLoadRequest?.initialSeekValues,
       );
@@ -1001,6 +1004,7 @@ class AudioPlayer {
     // ignore: deprecated_member_use_from_same_package
     ConcatenatingAudioSource source, {
     _InitialSeekValues? initialSeekValues,
+    void Function()? onSent,
   }) async {
     final pluginLoadRequest = _pluginLoadRequest;
     final activationNumber = _activationCount;
@@ -1018,7 +1022,12 @@ class AudioPlayer {
         await source._onLoad();
         checkInterruption();
       }
-      source._shuffle(initialIndex: initialSeekValues?.index ?? 0);
+      // Finamp+: only a new queue is shuffled, not one that's merely loaded
+      // again, as after an error, or whose player is put away.
+      if (pluginLoadRequest != null && !pluginLoadRequest.shuffled) {
+        source._shuffle(initialIndex: initialSeekValues?.index ?? 0);
+        pluginLoadRequest.shuffled = true;
+      }
       await _broadcastSequence();
       checkInterruption();
       _loadFuture = platform
@@ -1028,6 +1037,7 @@ class AudioPlayer {
             initialIndex: initialSeekValues?.index,
           ))
           .then((response) => response.duration);
+      onSent?.call();
       final duration = await _loadFuture;
       checkInterruption();
       if (platform != _platformValue) {
@@ -1503,12 +1513,19 @@ class AudioPlayer {
     final activationNumber = ++_activationCount;
 
     /// Tells whether we've been interrupted.
+    ///
+    /// Finamp+: a newer load request doesn't interrupt the setup: it's waiting
+    /// for this very platform to load on (see [superseded]). Failing here would
+    /// leave it, and everything after it, with a platform that never comes.
     bool wasInterrupted() =>
-        _activationCount != activationNumber ||
-        pluginLoadRequest != _pluginLoadRequest ||
-        _disposed;
+        _activationCount != activationNumber || _disposed;
+
+    /// Whether a newer request does the loading once the platform is ready.
+    bool superseded() => pluginLoadRequest != _pluginLoadRequest;
 
     final durationCompleter = Completer<Duration?>();
+    // Whoever asked gets the error with the future returned below.
+    durationCompleter.future.ignore();
 
     // Checks if we were interrupted and aborts the current activation. If we
     // are interrupted, there are two cases:
@@ -1520,7 +1537,6 @@ class AudioPlayer {
     bool checkInterruption() {
       // No interruption.
       if (!wasInterrupted()) return false;
-      pluginLoadRequest?.checkInterruption();
       // An interruption that we can ignore
       if (!active) return true;
       // An interruption that should throw
@@ -1761,18 +1777,34 @@ class AudioPlayer {
 
       subscribeToEvents(platform);
 
-      try {
-        final initialSeekValues = pluginLoadRequest?.initialSeekValues ??
-            (index: currentIndex, position: position);
-        final duration = await _load(
-          platform,
-          _playlist,
-          initialSeekValues: initialSeekValues,
-        );
-        durationCompleter.complete(duration);
-      } catch (e, stackTrace) {
-        durationCompleter.completeError(e, stackTrace);
+      if (superseded()) {
+        if (active) {
+          durationCompleter.completeError(
+              PlayerInterruptedException('Loading interrupted'));
+          return platform;
+        }
+        return inactiveResult(platform);
       }
+
+      // Finamp+: the platform is there for others as soon as it has been told to
+      // load, as when it was running already. Waiting for the load itself would
+      // hold up a newer choice for as long as an unreachable song takes to fail.
+      final sent = Completer<void>();
+      void done() {
+        if (!sent.isCompleted) sent.complete();
+      }
+
+      unawaited(_load(
+        platform,
+        _playlist,
+        initialSeekValues: pluginLoadRequest?.initialSeekValues ??
+            (index: currentIndex, position: position),
+        onSent: done,
+      )
+          .then(durationCompleter.complete,
+              onError: durationCompleter.completeError)
+          .whenComplete(done));
+      await sent.future;
 
       return platform;
     }
@@ -4298,6 +4330,7 @@ class _PluginLoadRequest {
   Duration? initialPosition;
   ShuffleOrder shuffleOrder;
   bool interrupted = false;
+  bool shuffled = false;
 
   _PluginLoadRequest({
     required this.audioSources,

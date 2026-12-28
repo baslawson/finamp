@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import 'package:audio_session/audio_session.dart';
 import 'package:finamp/services/network_status.dart';
 import 'package:just_audio/just_audio.dart';
 
 /// Reload the next entry explicitly: Android ignores seeks after a source error,
 /// and a bare load() starts the playlist at index zero again.
-Future<void> recoverPlaybackAfterError({
+/// Without a connection every next entry would fail as well, so it stops at the first one that has none, and answers
+/// with its index and the error, for the caller to wait there.
+Future<({int index, Object error})?> recoverPlaybackAfterError({
   required AudioPlayer player,
   required bool Function() ownsQueue,
   required Future<void> Function(int index, Future<void> Function() reload) duringReload,
@@ -22,7 +26,7 @@ Future<void> recoverPlaybackAfterError({
   final order = _RetainedShuffleOrder(shuffleOrder ?? DefaultShuffleOrder(), List<int>.of(player.shuffleIndices));
 
   for (var attempt = 0; attempt < maxSkips && next != null && visited.add(next); attempt++) {
-    if (!ownsQueue()) return;
+    if (!ownsQueue()) return null;
     final index = next;
     final position = indices.indexOf(index);
     if (position < 0) break;
@@ -34,11 +38,12 @@ Future<void> recoverPlaybackAfterError({
         order.retainNextShuffle();
         await player.setAudioSources(sources, initialIndex: index, initialPosition: Duration.zero, shuffleOrder: order);
       });
-      return;
+      return null;
     } on PlayerInterruptedException {
-      return; // A newer selection owns playback now.
+      return null; // A newer selection owns playback now.
     } on PlayerException catch (error) {
-      if (!ownsQueue()) return;
+      if (!ownsQueue()) return null;
+      if (isConnectionFailure(error)) return (index: index, error: error);
       onFailure?.call(error);
       next = position + 1 < indices.length
           ? indices[position + 1]
@@ -50,6 +55,209 @@ Future<void> recoverPlaybackAfterError({
   // Keep the queue available for retry, but do not leave the UI "playing" when
   // the connection or several consecutive sources have failed.
   if (ownsQueue()) await player.pause();
+  return null;
+}
+
+/// Whether [error] is the connection failing on the way to a song, rather than the server answering or the file itself.
+bool isConnectionFailure(Object? error) =>
+    error is PlayerException && (error.message?.contains('ERROR_CODE_IO_NETWORK_CONNECTION_') ?? false);
+
+/// Whether [error] is the connection taking too long, which a server stuck on one song causes just as well.
+bool isConnectionTimeout(Object? error) =>
+    error is PlayerException && (error.message?.contains('ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT') ?? false);
+
+enum ConnectionWaitResult {
+  /// The song loaded.
+  resumed,
+
+  /// The phone has a network all along, so it's this song: go on with the next one.
+  notTheConnection,
+
+  /// The connection is back, but the song fails for another reason: go on with the next one.
+  unplayable,
+
+  /// No connection in time. The place is kept, see [ConnectionWait.parked].
+  gaveUp,
+
+  /// Something else is to be played, or nothing.
+  abandoned,
+}
+
+/// Keeps the place in the queue while there's no connection, and goes on from there once there is one, instead of
+/// running through songs that would all fail. After an error the player has nothing loaded and ignores skips and
+/// seeks, so those come here meanwhile: see [redirect].
+class ConnectionWait {
+  ConnectionWait({
+    this.patience = const Duration(minutes: 5),
+    this.firstPause = const Duration(seconds: 2),
+    this.longestPause = const Duration(seconds: 30),
+  });
+
+  /// How long to wait; music starting by itself much later would only surprise.
+  final Duration patience;
+
+  /// Between tries while Android reports a network that doesn't get through; doubles up to [longestPause].
+  final Duration firstPause, longestPause;
+
+  /// The longest single wait for a network, so one that's no longer needed doesn't keep checking for long.
+  static const _step = Duration(seconds: 15);
+
+  static const _hangs = Object();
+
+  Object? _run;
+  bool _parked = false, _redirected = false, _trying = false;
+  Completer<void> _wake = Completer<void>();
+  String? _item;
+  Duration _position = Duration.zero;
+
+  /// Waiting, or [parked].
+  bool get active => _run != null || _parked;
+
+  /// It took too long: the place is kept, for [run] to go on from when the listener presses play.
+  bool get parked => _parked;
+
+  /// The song to go on with, and where in it.
+  String? get item => _item;
+  Duration get position => _position;
+
+  /// The listener chose another song or place meanwhile: it's tried at once, as it may be on the phone.
+  void redirect(String item, Duration position) {
+    if (!active) return;
+    _item = item;
+    _position = position;
+    _redirected = true;
+    if (!_wake.isCompleted) _wake.complete();
+  }
+
+  /// The listener wants to hear it now: no more waiting before the next try.
+  void hurry() {
+    if (_run != null && !_trying) redirect(_item!, _position);
+  }
+
+  /// The player has a song loaded. If that wasn't done here, it was told to play by something else (a call that ended,
+  /// say) and got through, so there's nothing left to wait for.
+  void playerReady() {
+    if (active && !_trying) abandon();
+  }
+
+  /// Another queue takes over, or playback stops.
+  void abandon() {
+    _run = null;
+    _parked = false;
+    if (!_wake.isCompleted) _wake.complete();
+  }
+
+  /// Waits for a connection and then has [load] load [item] at [position]; it answers with what went wrong, or null.
+  /// With [maybeServer], a phone that has a network means the wait is pointless. [tryFirst] is for the listener
+  /// asking: that's worth a try before any waiting.
+  Future<ConnectionWaitResult> run({
+    required String item,
+    required Duration position,
+    required Future<Object?> Function(String item, Duration position) load,
+    bool maybeServer = false,
+    bool tryFirst = false,
+  }) async {
+    final run = _run = Object();
+    _parked = false;
+    _item = item;
+    _position = position;
+    _redirected = tryFirst;
+    bool abandoned() => !identical(_run, run);
+    final waited = Stopwatch()..start();
+    Duration left() => waited.elapsed >= patience ? Duration.zero : patience - waited.elapsed;
+    var pause = firstPause;
+    var wasOffline = false, tried = false;
+    _trying = false;
+    ConnectionWaitResult giveUp() {
+      _parked = true;
+      return ConnectionWaitResult.gaveUp;
+    }
+
+    try {
+      while (true) {
+        _wake = Completer<void>();
+        if (!_redirected) {
+          final wait = await _unlessWoken(NetworkStatus.waitForNetwork(left() < _step ? left() : _step));
+          if (abandoned()) return ConnectionWaitResult.abandoned;
+          if (wait == null) continue;
+          if (wait.value == NetworkWait.stillOffline) {
+            wasOffline = true;
+            if (left() == Duration.zero) return giveUp();
+            continue;
+          }
+          final cameBack = wait.value == NetworkWait.cameBack;
+          if (cameBack) wasOffline = true;
+          if (maybeServer && !wasOffline) return ConnectionWaitResult.notTheConnection;
+          // A network that's reported but doesn't get through is tried again now and then.
+          if (!cameBack && (tried || !wasOffline)) {
+            if (left() == Duration.zero) return giveUp();
+            await _unlessWoken(Future<void>.delayed(pause < left() ? pause : left()));
+            if (abandoned()) return ConnectionWaitResult.abandoned;
+            pause = pause * 2 < longestPause ? pause * 2 : longestPause;
+            if (_redirected) continue;
+          }
+        } else {
+          _redirected = false;
+          wasOffline = true;
+          waited.reset();
+          pause = firstPause;
+        }
+        tried = true;
+        _trying = true;
+        final ({Object? value})? loaded;
+        try {
+          // A load that hangs doesn't get more time than there is, though always enough for a real try.
+          loaded = await _unlessWoken(
+            load(_item!, _position).timeout(left() > longestPause ? left() : longestPause, onTimeout: () => _hangs),
+          );
+        } finally {
+          if (!abandoned()) _trying = false;
+        }
+        if (abandoned()) return ConnectionWaitResult.abandoned;
+        if (loaded == null || _redirected) continue;
+        final error = loaded.value;
+        if (error == null) return ConnectionWaitResult.resumed;
+        if (identical(error, _hangs)) return giveUp();
+        // Neither a try that something else got in the way of, nor a queue edited during it, says anything about the song.
+        if (!isConnectionFailure(error) && error is! PlayerInterruptedException && error is! _QueueChanged) {
+          return ConnectionWaitResult.unplayable;
+        }
+      }
+    } finally {
+      if (!abandoned()) _run = null;
+    }
+  }
+
+  /// What [future] gives, or null once [redirect] or [abandon] is called first.
+  Future<({T value})?> _unlessWoken<T>(Future<T> future) =>
+      Future.any<({T value})?>([future.then((value) => (value: value)), _wake.future.then((_) => null)]);
+}
+
+/// Loads the entry at [index] in the queue, keeping the queue and the play/pause state. Answers with what went wrong,
+/// or null once it's loaded.
+Future<Object?> loadEntry({
+  required AudioPlayer player,
+  required int index,
+  required Duration position,
+  required Future<void> Function(int index, Future<void> Function() reload) duringReload,
+  ShuffleOrder? shuffleOrder,
+}) async {
+  final sources = List<AudioSource>.of(player.audioSources);
+  if (sources.isEmpty) return null;
+  bool loaded() => player.processingState != ProcessingState.idle && player.processingState != ProcessingState.loading;
+  final indices = List<int>.of(player.shuffleIndices);
+  final order = _RetainedShuffleOrder(shuffleOrder ?? DefaultShuffleOrder(), indices);
+  try {
+    await duringReload(
+      player.shuffleModeEnabled ? indices.indexOf(index) : index,
+      () => player.setAudioSources(sources, initialIndex: index, initialPosition: position, shuffleOrder: order),
+    );
+    return loaded() ? null : PlayerInterruptedException('Unloaded again');
+  } on PlayerInterruptedException catch (error) {
+    return loaded() && player.currentIndex == index ? null : error;
+  } catch (error) {
+    return error;
+  }
 }
 
 /// Whether [error] is the phone's audio decoder giving up. It happens to tracks that play fine, as Android moves the
@@ -181,6 +389,11 @@ Future<bool> reloadAfterError({
   }
 }
 
+/// The queue was edited while it was loading again.
+class _QueueChanged extends StateError {
+  _QueueChanged() : super('Playback recovery queue changed');
+}
+
 /// Retain the exact queue order for recovery, then delegate later shuffle/edit
 /// operations to the queue's usual policy (including artist spacing and Next Up).
 class _RetainedShuffleOrder extends ShuffleOrder {
@@ -197,7 +410,7 @@ class _RetainedShuffleOrder extends ShuffleOrder {
       delegate.shuffle(initialIndex: initialIndex);
       return;
     }
-    if (savedIndices.length != indices.length) throw StateError('Playback recovery queue changed');
+    if (savedIndices.length != indices.length) throw _QueueChanged();
     indices
       ..clear()
       ..addAll(savedIndices);
@@ -205,7 +418,15 @@ class _RetainedShuffleOrder extends ShuffleOrder {
   }
 
   @override
-  void insert(int index, int count) => delegate.insert(index, count);
+  void insert(int index, int count) {
+    if (_retain && indices.isEmpty && count == savedIndices.length) {
+      // The queue going back in: in its own order from the start, as skips during the reload already count from it.
+      indices.addAll(savedIndices);
+    } else {
+      delegate.insert(index, count);
+    }
+  }
+
   @override
   void removeRange(int start, int end) => delegate.removeRange(start, end);
   @override

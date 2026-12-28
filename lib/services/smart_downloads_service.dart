@@ -5,6 +5,7 @@ import 'package:finamp/services/downloads_service.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -47,9 +48,7 @@ class SmartDownloadsService {
       limitGigabytes: await prefs.getInt(_limitKey) ?? 8,
       sources: sources == null
           ? SmartDownloadSource.values.toSet()
-          : {
-              for (final name in sources) ...SmartDownloadSource.values.where((source) => source.name == name),
-            },
+          : {for (final name in sources) ...SmartDownloadSource.values.where((source) => source.name == name)},
     );
   }
 
@@ -112,14 +111,18 @@ class SmartDownloadsService {
     final bytes = picked.fold(0, (total, track) => total + estimateSize(track));
 
     final playlist = await _findOrCreatePlaylist();
-    final current = await api.getItems(parentItem: playlist, includeItemTypes: BaseItemDtoType.track.jellyfinName) ?? [];
+    final current =
+        await api.getItems(parentItem: playlist, includeItemTypes: BaseItemDtoType.track.jellyfinName) ?? [];
     final wanted = {for (final track in picked) track.id};
     final stale = [
       for (final entry in current)
         if (!wanted.contains(entry.id) && entry.playlistItemId != null) entry.playlistItemId!,
     ];
     final have = {for (final entry in current) entry.id};
-    final missing = [for (final track in picked) if (!have.contains(track.id)) track.id];
+    final missing = [
+      for (final track in picked)
+        if (!have.contains(track.id)) track.id,
+    ];
     // Entry ids go in the URL, so remove in chunks like adding does.
     for (final slice in stale.slices(100)) {
       await api.removeItemsFromPlaylist(playlistId: playlist.id, entryIds: slice);
@@ -142,14 +145,12 @@ class SmartDownloadsService {
     );
     final existing = playlists?.where((playlist) => playlist.name == playlistName).firstOrNull;
     if (existing != null) return existing;
-    final created = await api.createNewPlaylist(
-      NewPlaylist(
-        name: playlistName,
-        userId: GetIt.instance<FinampUserHelper>().currentUserId,
-        mediaType: "Audio",
-        isPublic: false,
-      ),
-    );
+    final created = await api.createNewPlaylist(emptyPlaylist(GetIt.instance<FinampUserHelper>().currentUserId));
     return api.getItemById(created.id!);
   }
+
+  /// The songs follow once it exists. Jellyfin turns away a playlist without a list of them, even an empty one.
+  @visibleForTesting
+  static NewPlaylist emptyPlaylist(String? user) =>
+      NewPlaylist(name: playlistName, userId: user, mediaType: "Audio", ids: [], isPublic: false);
 }

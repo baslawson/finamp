@@ -41,6 +41,7 @@ class PlaybackHistoryService {
 
   // How long the current track has actually played, without pauses: wall time from its start counts them.
   Duration _listened = Duration.zero;
+  Duration _heardBeforeRewind = Duration.zero;
   DateTime? _playingSince;
   bool _audible = false;
   double _speed = 1;
@@ -101,8 +102,16 @@ class PlaybackHistoryService {
       final currentState = event;
       final currentIndex = currentState.queueIndex;
       try {
-        // Sound is only heard while playing and not buffering.
-        _setAudible(event.playing && event.processingState == AudioProcessingState.ready, event.speed);
+        // Sound is only heard while playing and not buffering. This can be the next track's sound already, so the
+        // current one's clock stops first; the other's starts once it's the current one.
+        final playing = currentIndex == null || currentIndex < 0
+            ? null
+            : _audioService.sequenceState.effectiveSequence.elementAtOrNull(currentIndex)?.tag;
+        _setAudible(
+          event.playing && event.processingState == AudioProcessingState.ready,
+          event.speed,
+          nextTrack: playing is FinampQueueItem && playing.id != prevItem?.id,
+        );
         if (event.processingState == AudioProcessingState.completed &&
             prevState?.processingState != event.processingState) {
           onPlaybackStopped();
@@ -136,6 +145,8 @@ class PlaybackHistoryService {
           }
           return;
         }
+        // The previous track's, before the next one starts counting.
+        final heard = _heardInAll;
         if (currentItem.id != prevItem?.id) {
           updateCurrentTrack(
             currentItem,
@@ -147,7 +158,7 @@ class PlaybackHistoryService {
               "Handling track change event from ${prevItem?.item.title} to ${currentItem.item.title}",
             );
             //TODO handle reporting track changes based on history changes, as that is more reliable
-            onTrackChanged(currentItem, currentState, prevItem, prevState);
+            onTrackChanged(currentItem, currentState, prevItem, prevState, heard: heard);
           }
         }
         // handle events that don't change the current track (e.g. loop, pause, seek, etc.)
@@ -185,11 +196,12 @@ class PlaybackHistoryService {
               // looping a single track
               updateCurrentTrack(currentItem, forceNewTrack: true); // add to playback history
               //TODO handle reporting track changes based on history changes, as that is more reliable
-              onTrackChanged(currentItem, currentState, prevItem, prevState);
+              onTrackChanged(currentItem, currentState, prevItem, prevState, heard: heard);
               isSeekEvent = false; // don't report seek event
             } else {
               // rewinding
               updateCurrentTrack(currentItem, forceNewTrack: true); // add to playback history
+              _heardBeforeRewind = heard; // still one listen as far as the server is concerned
               // don't return, report seek event
               isSeekEvent = true;
             }
@@ -357,6 +369,17 @@ class PlaybackHistoryService {
     return proportionalSlack > minimumSlack ? proportionalSlack : minimumSlack;
   }
 
+  /// Whether [heard] of a song lasting [total] is a listen to keep while offline, rather than a skip: as much as the
+  /// listening log asks, or half of a very short one.
+  @visibleForTesting
+  static bool countsOffline(Duration heard, Duration? total) =>
+      heard >= ListeningLogService.minimumListen ||
+      (total != null && total < ListeningLogService.minimumListen * 2 && PlayedRecently.heard(heard, total));
+
+  Future<void> _logOfflineListen(MediaItem item, Duration heard, [DateTime? stoppedAt]) async {
+    if (countsOffline(heard, item.duration)) await _offlineListenLogHelper.logOfflineListen(item, stoppedAt);
+  }
+
   void _notePlaying(bool playing) {
     if (playing) {
       _playingSince ??= DateTime.now();
@@ -369,7 +392,20 @@ class PlaybackHistoryService {
   /// [elapsed] of playing at the current speed, in the song's own time: at 2x, a minute plays two of it.
   Duration _scaled(Duration elapsed) => Duration(microseconds: (elapsed.inMicroseconds * _speed).round());
 
-  void _setAudible(bool audible, double speed) {
+  /// How much of the current track was actually heard.
+  Duration get _heard =>
+      _listened + (_playingSince == null ? Duration.zero : _scaled(DateTime.now().difference(_playingSince!)));
+
+  /// Including what was heard before going back to the start.
+  Duration get _heardInAll => _heardBeforeRewind + _heard;
+
+  void _setAudible(bool audible, double speed, {bool nextTrack = false}) {
+    if (nextTrack) {
+      _notePlaying(false);
+      _speed = speed;
+      _audible = audible && speed > 0;
+      return;
+    }
     if (speed != _speed) {
       // What played so far counts at the speed it played at.
       _notePlaying(false);
@@ -390,7 +426,7 @@ class PlaybackHistoryService {
     if (track == null || since == null || _heardRecorded) return;
     final base = track.item.baseItem;
     final total = base.runTimeTicksDuration();
-    final listened = _listened + _scaled(DateTime.now().difference(since));
+    final listened = _heard;
     if (PlayedRecently.heard(listened, total)) {
       _heardRecorded = true;
       unawaited(PlayedRecently.record(base, played: listened, total: total));
@@ -420,7 +456,8 @@ class PlaybackHistoryService {
       previousTrackTotalPlayTimeInMilliseconds = _currentTrack!.endTime!
           .difference(_currentTrack!.startTime)
           .inMilliseconds;
-      ListeningLogService.record(_currentTrack!);
+      // Never heard, as without a connection: neither a listen nor a song they skipped.
+      if (_heard > Duration.zero) ListeningLogService.record(_currentTrack!, heard: _heard);
     }
 
     if (previousTrackTotalPlayTimeInMilliseconds < 1000) {
@@ -433,6 +470,7 @@ class PlaybackHistoryService {
     // if there is a **current** track
     _currentTrack = FinampHistoryItem(item: currentTrack, startTime: DateTime.now());
     _listened = Duration.zero;
+    _heardBeforeRewind = Duration.zero;
     _playingSince = _audible ? DateTime.now() : null;
     _heardRecorded = false;
     _scheduleHeard();
@@ -454,8 +492,9 @@ class PlaybackHistoryService {
     FinampQueueItem currentItem,
     PlaybackState currentState,
     FinampQueueItem? previousItem,
-    PlaybackState? previousState,
-  ) async {
+    PlaybackState? previousState, {
+    required Duration heard,
+  }) async {
     final shouldReportPreviousTrack =
         previousItem != null &&
         previousState != null &&
@@ -464,7 +503,7 @@ class PlaybackHistoryService {
 
     if (FinampSettingsHelper.finampSettings.isOffline) {
       if (shouldReportPreviousTrack) {
-        await _offlineListenLogHelper.logOfflineListen(previousItem.item);
+        await _logOfflineListen(previousItem.item, heard);
       }
       return;
     }
@@ -500,7 +539,7 @@ class PlaybackHistoryService {
       } catch (e) {
         _playbackHistoryServiceLogger.warning(e);
         if (previousItem != null) {
-          await _offlineListenLogHelper.logOfflineListen(previousItem.item, playbackStopTime);
+          await _logOfflineListen(previousItem.item, heard, playbackStopTime);
         }
       }
     }
@@ -540,6 +579,7 @@ class PlaybackHistoryService {
       } else {
         _playbackHistoryServiceLogger.info("Stopping playback progress for ${currentItem.item.title}");
         final playbackStopTime = DateTime.now();
+        final heard = _heardInAll;
         try {
           _resetPeriodicUpdates(); // delay next periodic update to avoid race conditions with old data
           if (_lastReportedTrackStopped?.id != currentItem.id) {
@@ -548,7 +588,7 @@ class PlaybackHistoryService {
           }
         } catch (e) {
           _playbackHistoryServiceLogger.warning(e);
-          await _offlineListenLogHelper.logOfflineListen(currentItem.item, playbackStopTime);
+          await _logOfflineListen(currentItem.item, heard, playbackStopTime);
         }
       }
     }
@@ -580,19 +620,21 @@ class PlaybackHistoryService {
     final playbackInfo = generateGenericPlaybackProgressInfo();
     if (playbackInfo != null) {
       final playbackStopTime = DateTime.now();
+      // Another track can have started by the time the server answers.
+      final heard = _heardInAll, stopped = _currentTrack?.item;
       try {
         _resetPeriodicUpdates(); // delay next periodic update to avoid race conditions with old data
-        if (_lastReportedTrackStopped?.id != _currentTrack?.item.id) {
-          _lastReportedTrackStopped = _currentTrack?.item;
+        if (_lastReportedTrackStopped?.id != stopped?.id) {
+          _lastReportedTrackStopped = stopped;
           if (FinampSettingsHelper.finampSettings.isOffline) {
-            await _offlineListenLogHelper.logOfflineListen(_currentTrack!.item.item);
+            await _logOfflineListen(stopped!.item, heard);
           } else {
             await _jellyfinApiHelper.stopPlaybackProgress(playbackInfo);
           }
         }
       } catch (e) {
         _playbackHistoryServiceLogger.warning(e);
-        await _offlineListenLogHelper.logOfflineListen(_currentTrack!.item.item, playbackStopTime);
+        if (stopped != null) await _logOfflineListen(stopped.item, heard, playbackStopTime);
       }
       await DiscordRpc.updateRPC();
     }

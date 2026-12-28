@@ -246,13 +246,27 @@ def duration_of(path: str) -> float:
 
 # How much of a track its saved fingerprint covers.
 FINGERPRINT_SECONDS = 900
+# Seconds of music per number in a fingerprint (Chromaprint's default algorithm: 4096 samples at 11025 Hz, a third apart).
+FINGERPRINT_STEP = 4096 / 3 / 11025
+# How much of the song a fingerprint has to cover when fpcalc reports an error. The length it's compared with is an
+# estimate that counts a large tag at the end as music, so it can't be all of it.
+FINGERPRINT_COVERS = 0.8
 
 
 def fingerprint(path: str, length: int = FINGERPRINT_SECONDS) -> np.ndarray:
-    output = subprocess.run(
-        ["fpcalc", "-raw", "-json", "-length", str(length), path], capture_output=True, check=True, timeout=300
-    ).stdout
-    return np.array(json.loads(output)["fingerprint"], dtype=np.int64).astype(np.uint32)
+    run = subprocess.run(["fpcalc", "-raw", "-json", "-length", str(length), path], capture_output=True, timeout=300)
+    try:
+        output = json.loads(run.stdout)
+        found = np.array(output["fingerprint"], dtype=np.int64).astype(np.uint32)
+        duration = float(output["duration"])
+        covered = duration > 0 and len(found) * FINGERPRINT_STEP >= FINGERPRINT_COVERS * min(duration, length)
+    except (ValueError, KeyError, TypeError):
+        run.check_returncode()
+        raise
+    # Tags it can't read after the music (ID3v1 on a FLAC, say) make it fail once it already has the whole song.
+    if not covered:
+        run.check_returncode()
+    return found
 
 
 def estimate_key(samples: np.ndarray, sample_rate: int) -> tuple[str, str]:

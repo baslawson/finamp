@@ -224,6 +224,37 @@ void main() {
     expect(await reloading, isTrue);
   });
 
+  test('a song chosen while nothing is loaded is loaded itself, with the queue as it was', () async {
+    await player.setShuffleModeEnabled(true);
+    final indices = List<int>.of(player.shuffleIndices);
+    await native.fail(player);
+    native.loads.clear();
+    native.startPositions.clear();
+    final chosen = indices[3];
+    Future<Object?> load() => loadEntry(
+      player: player,
+      index: chosen,
+      position: const Duration(seconds: 12),
+      shuffleOrder: order,
+      duringReload: (index, reload) {
+        synchronizedIndices.add(index);
+        return reload();
+      },
+    );
+    native.broken.add(chosen);
+    expect(await load(), isA<PlayerException>(), reason: 'still no connection');
+    await pumpEventQueue();
+    expect(player.currentIndex, chosen, reason: "it's the one shown while waiting");
+    native.broken.clear();
+    expect(await load(), isNull);
+    expect(native.loads, [chosen, chosen]);
+    expect(native.startPositions.last, const Duration(seconds: 12).inMicroseconds);
+    expect(player.currentIndex, chosen);
+    expect(player.shuffleIndices, indices);
+    expect(player.audioSources, hasLength(5));
+    expect(synchronizedIndices, [3, 3]);
+  });
+
   test("a track's progress is kept by the track, not by its place in the queue", () {
     final last = LastPlayed()..note('a', const Duration(seconds: 90));
     // Moved in the queue while paused: still the same track, so still at 1:30.

@@ -1,17 +1,19 @@
-# Finamp+ status (started 2026-11-09, last updated 2026-12-28)
+# Finamp+ status (started 2026-11-09, last updated 2026-12-29)
 
 Working notes for this fork. This repository is public: no server addresses, account IDs, keys or log contents here.
 
 ## Where things are
 
 - Branch `library-search`, pushed to the `fork` remote (`baslawson/finamp`). `origin` is upstream `jmshrv/finamp`.
-- Latest release: **1.6.102** (`aca28657`), built from `16b4b151`.
+- Latest release: **1.6.103** (`535bc9f0`), built from `03a86560`: Backup & restore. The fixes under "After 1.6.103" below are committed but **not released yet**.
 - Release steps:
   1. Commit the change. Its message body becomes the release notes, so write it for users.
   2. Commit the `pubspec.yaml` version bump as `Release X.Y.Z`, directly after it.
   3. Tag `vX.Y.Z` and push the branch and the tag. `release-plus.yml` tests, builds the signed APKs and publishes.
+- **GitHub Actions doesn't run for this repository** (since 1.6.103). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
+- Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,477 tests at 1.6.102).
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,547 tests on 2026-12-29). The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -36,6 +38,32 @@ Not done yet:
 - Tugtainer's settings haven't been checked. They're in its main instance, which needs a login. Since 7 November its agent has only listed containers and inspected images, never updated one. With Jellyfin pinned, this only matters for the other containers.
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
+
+## After 1.6.103: four fixes from the logs (2026-12-29)
+
+Found in the phone's log of 28 November to 28 December (1.6.102) and the server's logs.
+
+1. **Smart Downloads couldn't create its playlist.** Jellyfin answered 400 because `Ids` was sent as null; it's an empty list now (`SmartDownloadsService.emptyPlaylist`).
+2. **119 songs had no analysis.** `fpcalc` reports an error for tags it can't read after the music, though the fingerprint is complete. `fingerprint()` in `analyzer/app.py` now takes it if it covers at least 80% of the song. **On the server since 2026-12-29** (image `finamp-analyzer:runtime-20261229`, the previous one with only `app.py` replaced). Tried on the 117 songs that had failed this way: 116 work, one is really damaged. Failed songs are tried again by themselves within three days. To go back: `compose.yaml.before-fingerprint` and `app.py.before-fingerprint`, with image `runtime-20261022`.
+3. **A disco compilation stopped about 20 s early on every song** ("The Best Disco Party Album in the World... Ever!", 64 MP3s). A large tag after the music counted as sound, so Jellyfin took each song to be longer than it is, and failed at its end. The files were rewritten without re-encoding: the sound is the same, apart from up to 0.03 s of silence at the very end, and so are the tags and covers. Jellyfin has the right length for all 64. The originals are on the server, outside the library, in `finamp-disco-repair/originals`; delete them once a few songs have been played.
+4. **Without a signal the app skipped through the queue.** Now it waits and goes on with the same song where it was (`ConnectionWait` and `loadEntry` in `playback_recovery.dart`, `_waitForConnection` in `music_player_background_task.dart`):
+   - It waits up to 5 minutes, then pauses and keeps the place; Play goes on from there.
+   - Next, Previous, seeking and choosing another song or queue work meanwhile and are tried at once, so downloaded songs play. It doesn't go to a downloaded song by itself.
+   - A timeout while the phone does have a network still skips the song, as before. After a real loss of connection, a song that times out is tried again for those 5 minutes instead.
+   - Android is told "buffering" instead of "idle" while waiting. On idle it would take away the notification, and with it the app's network.
+   - Offline listens need 30 s heard, or half of a song shorter than a minute. The listening log counts what was heard, without pauses and waiting.
+
+`packages/just_audio` changed too, which touches every song that loads:
+
+- A newer request while the native player starts up no longer leaves the player stuck.
+- Only a new queue is shuffled. Loading the same queue again, as after an error, keeps its order.
+- The player is available as soon as it has been told to load, so a song that hangs no longer holds up the next choice.
+
+`test/connection_loss_test.dart` drives the real handler and player over a stand-in for Android's side (`test/player_harness.dart`).
+
+Reviews: Codex and an independent agent reviewed all four fixes. The first round found 11 significant or medium problems in the waiting and the listening history (a player that locked up after two quick skips, a reshuffled queue, "idle" still reaching Android, among others), the recheck 4 more. All were fixed, and both confirmed the last version with nothing significant open. One older, minor bug was left: a song added to or removed from the queue in the first moment of the player starting up is applied twice on Android's side (`insertAll` and the removals in `just_audio.dart`).
+
+Not tried on a real phone yet; see "To check next".
 
 ## 1.6.101: automatic resyncs skip unchanged playlists
 
@@ -102,6 +130,11 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 
 ## To check next
 
+- **Backup & restore (1.6.103):** export on one phone and import on another; check the logins, keys and settings.
+- **The connection fix, once it's released:** play a streamed song with the screen off and switch off Wi-Fi and mobile data for a minute. It should stay on the same song, keep its notification, and go on by itself. Also: Next twice quickly while waiting with shuffle on, pause and play while waiting, and a phone call while waiting.
+- **Smart Downloads, once it's released:** turn it on and see the playlist appear.
+- **Analyzer:** from 1 January the number of failed songs should be down from 119 to about 3.
+- **GitHub Actions:** find out why it's off (see the release steps).
 - Nothing open for the playlist skip: it was confirmed on 2026-12-28 (see 1.6.102 above). The next weekly full check, due from 31 December, should log `Playlist skip checked on Jellyfin 12.4.0: …` again.
 - If `Left out N unchanged playlists.` ever shows N near 0, find which condition fails. The most likely causes are the Etag not confirmed yet, `mostlyEqual` differing, or the stored links not matching the track count.
 
@@ -115,11 +148,11 @@ Already fixed, or not seen again. No need to re-investigate unless they come bac
 
 | Problem | Status |
 |---|---|
-| `POST /Playlists` 400 on `IsPublic` | Fixed: an empty value is left out. Last seen 28 October |
+| `POST /Playlists` 400 on `IsPublic` | Fixed: an empty value is left out. Last seen 28 October. The 400 on 28 November was about `Ids`, see "After 1.6.103" |
 | Play On retrying without a network | Fixed in 1.6.92 (`waitForNetwork`). Last seen 2 November |
 | `MissingPluginException` on background engines | `BackgroundChannels.kt` registers them. Last seen 31 October |
 | Screen wakelock `PlatformException` | Goes through `screen_wakelock.dart` now. Seen once, 5 November |
-| Songs skipped on HTTP 500 and 404 | None since 29 October. Cause never established |
+| Songs skipped on HTTP 500 and 404 | None since 29 October. Cause never established. The skips of 26 December were the disco compilation and lost signal, see "After 1.6.103" |
 | `bool`/`double?` cast in `ScrollPosition.restoreScrollOffset` | Not seen since 26 October (115 times in one hour). **Cause never found**, so it may return |
 | Null check in `scrollToKey` (`queue_list.dart:85`) | Not seen since 27 October. Code not rechecked |
 

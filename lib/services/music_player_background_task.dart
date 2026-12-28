@@ -509,7 +509,19 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
 
     // Propagate all events from the audio player to AudioService clients.
     int? replayQueueIndex;
+    var processingBefore = _player.processingState;
     _player.playbackEventStream.listen((event) async {
+      // Before anything hears of it: [errorStream] only follows once this event has gone out.
+      if (event.processingState != ProcessingState.idle) {
+        _connectionLost = false;
+        _replacingQueue = false;
+      } else if (processingBefore != ProcessingState.idle && event.errorCode != null) {
+        _connectionLost = isConnectionFailure(
+          PlayerException(event.errorCode!, event.errorMessage, event.currentIndex),
+        );
+      }
+      processingBefore = event.processingState;
+      if (event.processingState == ProcessingState.ready) _connection.playerReady();
       final playerSequence = _player.sequenceState.sequence;
       if (playerSequence.isNotEmpty) {
         if (event.currentIndex != replayQueueIndex) {
@@ -563,7 +575,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     _player.positionStream.listen((position) {
       // Where the track got to before any error, which can report it back at the start. Kept by the track itself,
       // as its place in the queue can change while paused.
-      if (_player.processingState != ProcessingState.idle) {
+      if (_player.processingState != ProcessingState.idle && _player.processingState != ProcessingState.loading) {
         final playing = _player.sequenceState.currentSource?.tag;
         _lastPlayed.note(playing is FinampQueueItem ? playing.id : null, position);
       }
@@ -673,7 +685,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
         if (file != null && current.id != queueId) return;
         if (file == null && _karaokeQueueId != queueId) return;
         final items = sequence.map((s) => s.tag as FinampQueueItem).toList();
-        final position = _player.position;
+        final position = playbackPosition;
         final playing = _player.playing;
         final generation = _queueLoadGeneration;
         final previous = (_karaokeQueueId, _karaokeMediaId, _karaokeFile, _karaokeMeasurement);
@@ -768,6 +780,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     ShuffleOrder? shuffleOrder,
     bool rethrowErrors = false,
   }) async {
+    _connection.abandon();
     final generation = ++_queueLoadGeneration;
     _queueRevision++;
     try {
@@ -827,6 +840,8 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
         await configureNormalization(_player.platformId!, initialTrack);
       }
       if (generation != _queueLoadGeneration) return null;
+      // Where it is to start, in case it can't be loaded yet.
+      _lastPlayed.note(queueItems.elementAtOrNull(start)?.id, initialPosition ?? Duration.zero);
       return await _player.setAudioSources(
         audioSources,
         preload: preload,
@@ -846,6 +861,11 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       if (rethrowErrors) rethrow;
       _audioServiceBackgroundTaskLogger.severe("Player error ${e.toString()}");
       GlobalSnackbar.error(e);
+    } finally {
+      if (_replacingQueue && generation == _queueLoadGeneration) {
+        _replacingQueue = false;
+        _publishIdle();
+      }
     }
     return null;
   }
@@ -895,6 +915,8 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
   }
 
   Future<void> clearFinampQueueItems() {
+    _replacingQueue = _waitingUnloaded;
+    _connection.abandon();
     _queueRevision++;
     return _player.clearAudioSources();
   }
@@ -940,6 +962,11 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       return;
     }
     playRequests.add(null);
+    if (_connection.parked) {
+      unawaited(_continueParked());
+    } else {
+      _connection.hurry();
+    }
     if (!disableFade && FinampSettingsHelper.finampSettings.audioFadeInDuration > Duration.zero) {
       return fadeInAndPlay();
     } else {
@@ -1146,7 +1173,11 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       }
       clearSleepTimer();
 
+      _connection.abandon();
+      _replacingQueue = _connectionLost = false;
       await _player.stop();
+      // Stopped while waiting for a connection, the player had nothing loaded already and has nothing new to say.
+      _publishIdle();
     } catch (e) {
       _audioServiceBackgroundTaskLogger.severe(e);
       return Future.error(e);
@@ -1177,7 +1208,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
   }
 
   int getPlayPositionInSeconds() {
-    return _player.position.inSeconds;
+    return playbackPosition.inSeconds;
   }
 
   PlaybackNavigationCommand? _beginNavigation(PlaybackNavigationKind kind, {bool userInitiated = true}) {
@@ -1211,12 +1242,12 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       if (_queueCallbackPreviousTrack != null) {
         doSkip = await _queueCallbackPreviousTrack!();
       } else {
-        doSkip = _player.position.inSeconds < 5;
+        doSkip = playbackPosition.inSeconds < 5;
       }
 
       // This can only be true if on first track while loop mode is off
-      if (!_player.hasPrevious) {
-        await _player.seek(Duration.zero);
+      if (_neighbour(-1) == null) {
+        await _seek(Duration.zero);
       } else {
         if (doSkip || forceSkip) {
           if (_player.loopMode == LoopMode.one) {
@@ -1226,10 +1257,10 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
               userInitiated: false,
             ); //!!! don't use _player.previousIndex here, because that adjusts based on loop mode
           } else {
-            await _player.seekToPrevious();
+            await _seek(Duration.zero, index: _neighbour(-1));
           }
         } else {
-          await _player.seek(Duration.zero);
+          await _seek(Duration.zero);
         }
       }
     } catch (e) {
@@ -1246,16 +1277,130 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
   final _lastPlayed = LastPlayed();
   final _decoderRetries = DecoderRetries();
   final _savedQueueResume = SavedQueueResume();
+  @visibleForTesting
+  static ConnectionWait Function() connectionWait = ConnectionWait.new;
+  final _connection = connectionWait();
+
+  int _sequenceIndexOf(String? item) =>
+      _player.sequenceState.sequence.indexWhere((source) => (source.tag as FinampQueueItem?)?.id == item);
+
+  /// The song skips count from. While waiting for a connection that's the one waited for, which the player only takes
+  /// over once it tries to load it.
+  int? get _selectedIndex {
+    final waitedFor = _connection.active ? _sequenceIndexOf(_connection.item) : -1;
+    return waitedFor >= 0 ? waitedFor : _player.currentIndex;
+  }
+
+  /// The player's index for the song [step] places on in the queue, or null at its end.
+  int? _neighbour(int step) {
+    if (!_connection.active) return step > 0 ? _player.nextIndex : _player.previousIndex;
+    final order = _player.effectiveIndices;
+    final selected = _selectedIndex;
+    if (selected == null || order.isEmpty) return null;
+    if (_player.loopMode == LoopMode.one) return selected; // as the player's own do
+    final place = order.indexOf(selected) + step;
+    if (_player.loopMode == LoopMode.all) return order[place % order.length];
+    return place < 0 ? null : order.elementAtOrNull(place);
+  }
+
+  /// Seeks, also while waiting for a connection: the player has nothing loaded then and would ignore it.
+  Future<void> _seek(Duration? position, {int? index}) async {
+    if (!_connection.active) return _player.seek(position, index: index);
+    final target = _player.sequenceState.sequence.elementAtOrNull(index ?? _selectedIndex ?? 0)?.tag;
+    if (target is! FinampQueueItem) return;
+    _connection.redirect(target.id, position ?? Duration.zero);
+    if (_connection.parked) unawaited(_continueParked());
+  }
+
+  /// The listener asks for music again after no connection came back in time.
+  Future<void> _continueParked() async {
+    if (!await _waitForConnection(_connection.item!, _connection.position, asked: true)) {
+      await _skipToNextPlayable();
+    }
+    _noLongerLost();
+  }
+
+  /// The connection was just lost, and what to do about it isn't settled yet.
+  bool _connectionLost = false;
+
+  /// Another queue was chosen while waiting for a connection, and is about to be loaded (or playback to be stopped).
+  bool _replacingQueue = false;
+
+  void _noLongerLost() {
+    if (!_connectionLost || _skippingUnplayable) return;
+    _connectionLost = false;
+    _publishIdle();
+  }
+
+  /// If nothing is loaded and nothing will be, says so after all.
+  void _publishIdle() {
+    if (!_waitingUnloaded && _player.processingState == ProcessingState.idle) {
+      playbackState.add(_transformEvent(_player.playbackEvent));
+    }
+  }
+
+  /// Waits for a connection to go on with [item] at [position]. False if the song itself is the problem.
+  Future<bool> _waitForConnection(
+    String item,
+    Duration position, {
+    bool maybeServer = false,
+    bool asked = false,
+  }) async {
+    _skippingUnplayable = true;
+    final ConnectionWaitResult result;
+    try {
+      result = await _connection.run(
+        item: item,
+        position: position,
+        maybeServer: maybeServer,
+        tryFirst: asked,
+        load: (item, position) {
+          // Looked up each time: the queue can be edited meanwhile.
+          final index = _sequenceIndexOf(item);
+          return loadEntry(
+            player: _player,
+            index: index >= 0 ? index : _player.currentIndex ?? 0,
+            position: index >= 0 ? position : Duration.zero,
+            duringReload: GetIt.instance<QueueService>().duringPlayerReload,
+            shuffleOrder: _queueShuffleOrder,
+          );
+        },
+      );
+    } finally {
+      _skippingUnplayable = false;
+    }
+    _audioServiceBackgroundTaskLogger.info("Waiting for a connection ended: ${result.name}");
+    if (result == ConnectionWaitResult.gaveUp) await _player.pause();
+    return result != ConnectionWaitResult.notTheConnection && result != ConnectionWaitResult.unplayable;
+  }
 
   /// Finamp+: a track that can't be played (a broken or unreadable file) used to stop playback altogether. Go on with
   /// the next one instead, unless several fail in a row (then something bigger is wrong, like the connection).
   Future<void> _skipUnplayable(Object error) async {
     // The same failure can be reported both as a player error and as a stream error.
-    if (_skippingUnplayable || _karaokeSwitching || error is PlayerInterruptedException) return;
+    if (_skippingUnplayable) return;
+    try {
+      await _recoverFrom(error);
+    } finally {
+      _noLongerLost();
+    }
+  }
+
+  Future<void> _recoverFrom(Object error) async {
+    if (_karaokeSwitching || error is PlayerInterruptedException) return;
+    // The last try, given up on, still fails: the place is kept already, until they press play.
+    if (_connection.parked && !_player.playing) return;
     if (error is PlayerException && error.index != null && error.index != _player.currentIndex) return;
     // The decoder can give up on a track that plays fine, as the sound moves to another output: it's loaded again
     // where it was (still paused if it was) instead of being lost, and only skipped if it fails again.
     final current = _player.sequenceState.currentSource?.tag;
+    if (isConnectionFailure(error) && current is FinampQueueItem) {
+      final at = _connection.parked && _connection.item == current.id
+          ? _connection.position
+          : _lastPlayed.of(current.id);
+      _audioServiceBackgroundTaskLogger.info("No connection for the current track, keeping it at $at");
+      if (await _waitForConnection(current.id, at, maybeServer: isConnectionTimeout(error))) return;
+    }
     if (isDecoderFailure(error) && current is FinampQueueItem && _decoderRetries.allow(current.id, DateTime.now())) {
       final at = _lastPlayed.of(current.id);
       _audioServiceBackgroundTaskLogger.warning("The decoder failed, loading the current track again at $at: $error");
@@ -1276,16 +1421,25 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       }
     }
     _audioServiceBackgroundTaskLogger.warning("Couldn't play current track, skipping it: $error");
+    await _skipToNextPlayable();
+  }
+
+  @visibleForTesting
+  void forgetUnplayable() => _lastUnplayable = null;
+
+  /// [again] if it went on from here before and still found nothing to play.
+  Future<void> _skipToNextPlayable({bool again = false}) async {
     final now = DateTime.now();
-    final recent = _lastUnplayable != null && now.difference(_lastUnplayable!) < const Duration(seconds: 30);
+    final recent = again || _lastUnplayable != null && now.difference(_lastUnplayable!) < const Duration(seconds: 30);
     _unplayableInARow = recent ? _unplayableInARow + 1 : 1;
     _lastUnplayable = now;
     _skippingUnplayable = true;
     final generation = ++_queueLoadGeneration;
     final revision = ++_queueRevision;
     bool ownsQueue() => generation == _queueLoadGeneration && revision == _queueRevision;
+    ({int index, Object error})? noConnection;
     try {
-      await recoverPlaybackAfterError(
+      noConnection = await recoverPlaybackAfterError(
         player: _player,
         ownsQueue: ownsQueue,
         duringReload: GetIt.instance<QueueService>().duringPlayerReload,
@@ -1302,6 +1456,14 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     } finally {
       _skippingUnplayable = false;
     }
+    if (noConnection == null) return;
+    final next = _player.sequenceState.sequence.elementAtOrNull(noConnection.index)?.tag;
+    if (next is! FinampQueueItem) return;
+    _audioServiceBackgroundTaskLogger.info("No connection for the next track either, waiting for it there");
+    final maybeServer = isConnectionTimeout(noConnection.error);
+    if (!await _waitForConnection(next.id, Duration.zero, maybeServer: maybeServer)) {
+      await _skipToNextPlayable(again: true);
+    }
   }
 
   @override
@@ -1313,14 +1475,14 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     _lastSkipCommandAt = DateTime.now();
     final navigation = _beginNavigation(PlaybackNavigationKind.next);
     try {
-      if (_player.loopMode == LoopMode.one || !_player.hasNext) {
+      if (_player.loopMode == LoopMode.one || _neighbour(1) == null) {
         // if the user manually skips to the next track, they probably want to actually skip to the next track
         await skipByOffset(
           1,
           userInitiated: false,
         ); //!!! don't use _player.nextIndex here, because that adjusts based on loop mode
       } else {
-        await _player.seekToNext();
+        await _seek(Duration.zero, index: _neighbour(1));
       }
       _audioServiceBackgroundTaskLogger.finer("_player.nextIndex: ${_player.nextIndex}");
     } catch (e) {
@@ -1345,14 +1507,14 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
 
     try {
       int queueIndex = _player.shuffleModeEnabled
-          ? shuffleIndices.indexOf((_player.currentIndex ?? 0)) + offset
-          : (_player.currentIndex ?? 0) + offset;
+          ? shuffleIndices.indexOf((_selectedIndex ?? 0)) + offset
+          : (_selectedIndex ?? 0) + offset;
       if (queueIndex >= _player.effectiveIndices.length) {
         if (_player.loopMode == LoopMode.off) {
           //!!! seek to end of track to for the player to handle the end of queue
           // this is hacky, but seems to be the only way to get the proper events that the playback history service needs
           //TODO Finamp should probably use its own event system that is able to convey the necessary information
-          return await _player.seek(_player.duration);
+          return await _seek(_player.duration);
         }
         queueIndex %= (_player.effectiveIndices.length);
       }
@@ -1363,7 +1525,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
           queueIndex %= (_player.effectiveIndices.length);
         }
       }
-      await _player.seek(Duration.zero, index: _player.shuffleModeEnabled ? shuffleIndices[queueIndex] : queueIndex);
+      await _seek(Duration.zero, index: _player.shuffleModeEnabled ? shuffleIndices[queueIndex] : queueIndex);
     } catch (e) {
       _audioServiceBackgroundTaskLogger.severe(e);
       return Future.error(e);
@@ -1378,7 +1540,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     final navigation = _beginNavigation(PlaybackNavigationKind.select, userInitiated: userInitiated);
 
     try {
-      await _player.seek(Duration.zero, index: _player.shuffleModeEnabled ? shuffleIndices[index] : index);
+      await _seek(Duration.zero, index: _player.shuffleModeEnabled ? shuffleIndices[index] : index);
     } catch (e) {
       _audioServiceBackgroundTaskLogger.severe(e);
       return Future.error(e);
@@ -1400,7 +1562,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
           )
         : null;
     try {
-      await _player.seek(position);
+      await _seek(position);
     } catch (e) {
       _audioServiceBackgroundTaskLogger.severe(e);
       return Future.error(e);
@@ -1912,11 +2074,12 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
         ProcessingState.buffering: AudioProcessingState.buffering,
         ProcessingState.ready: AudioProcessingState.ready,
         ProcessingState.completed: AudioProcessingState.completed,
-      }[_player.processingState]!,
+        // Idle would tell Android that playback is over, which takes away the notification and the app's network.
+      }[_waitingUnloaded ? ProcessingState.buffering : _player.processingState]!,
       playing: _player.playing || _heldForNews,
       //!!! use the current player position, since there might be a delay before this event is processed.
       // Do **not** use [event.updatePosition] or [event.bufferedPosition], since that could lead to a discontinuity in the playback position (resetting to 0) and cause incorrect history entries
-      updatePosition: _player.position,
+      updatePosition: playbackPosition,
       bufferedPosition: _player.bufferedPosition,
       // Held for the news, the song stands still.
       speed: _heldForNews && !_player.playing ? 0.0 : _player.speed,
@@ -1934,7 +2097,12 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
   SequenceState get sequenceState => _player.sequenceState;
   double get volume => (_volume._internalVolume * 100).roundToDouble() / 100;
   bool get paused => !_player.playing;
-  Duration get playbackPosition => _player.position;
+
+  /// Nothing is loaded, but only until there's a connection. The player starts each try at zero.
+  bool get _waitingUnloaded =>
+      (_connection.active || _connectionLost || _replacingQueue) &&
+      const {ProcessingState.idle, ProcessingState.loading}.contains(_player.processingState);
+  Duration get playbackPosition => _connection.active && _waitingUnloaded ? _connection.position : _player.position;
 
   /// Sets the DJ transition volume factor (see [DjTransitionService]).
   Future<void> setTransitionVolume(double volume) => _volume.setTransitionVolume(volume);

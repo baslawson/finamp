@@ -224,6 +224,27 @@ if lease is not None:g.release('karaoke',lease)
 
 
 class ApplicationTests(unittest.TestCase):
+    def test_a_fingerprint_of_the_whole_song_counts_though_fpcalc_reports_an_error(self):
+        import app
+        def fpcalc(seconds, duration, code, output=None):
+            numbers = [2**32 - 1] * round(seconds / app.FINGERPRINT_STEP)
+            output = json.dumps({'duration': duration, 'fingerprint': numbers}) if output is None else output
+            return patch.object(app.subprocess, 'run', return_value=subprocess.CompletedProcess(['fpcalc'], code, output.encode(), b''))
+        # Tags after the music: all of a FLAC, and an MP3 whose large tag is taken for 20 more seconds of it.
+        for seconds, duration in ((231, 233.8), (189, 211.7)):
+            with fpcalc(seconds, duration, 3):
+                self.assertEqual(len(app.fingerprint('song')), round(seconds / app.FINGERPRINT_STEP))
+        # Only the first 15 minutes of a long mix are asked for.
+        with fpcalc(898, 5400, 3):
+            self.assertTrue(len(app.fingerprint('mix')))
+        # Damaged halfway, nothing at all, or no usable output.
+        for case in (fpcalc(100, 233.8, 3), fpcalc(0, 233.8, 3), fpcalc(0, 0, 2, ''), fpcalc(0, 0, 3), fpcalc(0, 0, 3, '{}')):
+            with case, self.assertRaises(subprocess.CalledProcessError):
+                app.fingerprint('song')
+        # Without an error it's taken as it is, as before.
+        with fpcalc(3, 60, 0):
+            self.assertTrue(len(app.fingerprint('short')))
+
     def test_advanced_lifespan_does_not_import_torch_at_startup(self):
         import asyncio
         import builtins

@@ -80,10 +80,12 @@ class ListeningLogService {
   /// Serializes writes so concurrent listens can't interleave lines.
   static Future<void> _pending = Future.value();
 
-  /// Logs [historyItem] if it was listened to long enough.
-  static void record(FinampHistoryItem historyItem) {
-    final played = historyItem.playDuration;
+  /// Logs [historyItem] if it was listened to long enough. [heard] is how much of it really sounded, leaving out
+  /// pauses and waiting for a connection, which the time since its start includes.
+  static void record(FinampHistoryItem historyItem, {Duration? heard}) {
+    var played = historyItem.playDuration;
     if (played == null) return;
+    if (heard != null && heard < played) played = heard;
     final base = historyItem.item.baseItem;
     final total = base.runTimeTicksDuration();
     final excluded = ListeningSession.excluded(historyItem);
