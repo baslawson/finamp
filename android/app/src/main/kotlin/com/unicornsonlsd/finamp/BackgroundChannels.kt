@@ -3,6 +3,7 @@ package com.unicornsonlsd.finamp
 import android.app.ActivityManager
 import android.app.UiModeManager
 import android.content.Context
+import android.content.Intent
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -41,6 +42,9 @@ class BackgroundChannels private constructor(private val context: Context) {
 
         const val DOWNLOADS_SERVICE_CHANNEL = "com.unicornsonlsd.finamp/downloads_service"
         private const val DOWNLOADS_SERVICE_CHANNEL_LOG_TAG = "DownloadsServiceChannel"
+
+        const val BACKUP_CHANNEL = "com.unicornsonlsd.finamp/backup"
+        private const val BACKUP_CHANNEL_LOG_TAG = "BackupChannel"
 
         const val SET_NATIVE_THEME_CHANNEL = "com.unicornsonlsd.finamp/set_native_theme"
         private const val SET_NATIVE_THEME_CHANNEL_LOG_TAG = "setNativeThemeChannel"
@@ -150,6 +154,49 @@ class BackgroundChannels private constructor(private val context: Context) {
                     Log.e(DOWNLOADS_SERVICE_CHANNEL_LOG_TAG, "Method not found: '${call.method}'")
                     result.notImplemented()
                 }
+            }
+        }
+        // Used while the app starts, when there may be no screen yet, so it can't use MainActivity's alarm channel.
+        MethodChannel(messenger, BACKUP_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAlarm" -> {
+                    val alarm = MusicAlarm.load(context)
+                    result.success(
+                        mapOf(
+                            "enabled" to alarm.enabled,
+                            "hour" to alarm.hour,
+                            "minute" to alarm.minute,
+                            "days" to alarm.days,
+                        ),
+                    )
+                }
+                "saveAlarm" -> {
+                    try {
+                        MusicAlarm.save(
+                            context,
+                            MusicAlarm.Settings(
+                                call.argument<Boolean>("enabled") ?: false,
+                                call.argument<Int>("hour") ?: 7,
+                                call.argument<Int>("minute") ?: 0,
+                                call.argument<Int>("days") ?: 0,
+                            ),
+                        )
+                    } catch (e: SecurityException) {
+                        // Android 12 lets the user forbid exact alarms. It's saved, just not scheduled.
+                        Log.w(BACKUP_CHANNEL_LOG_TAG, "Not allowed to schedule the alarm", e)
+                    }
+                    result.success(null)
+                }
+                "restart" -> {
+                    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.component
+                    if (launch == null) {
+                        result.error("UNAVAILABLE", "No activity to start", null)
+                    } else {
+                        context.startActivity(Intent.makeRestartActivityTask(launch))
+                        Runtime.getRuntime().exit(0)
+                    }
+                }
+                else -> result.notImplemented()
             }
         }
         MethodChannel(messenger, SET_NATIVE_THEME_CHANNEL).setMethodCallHandler { call, result ->

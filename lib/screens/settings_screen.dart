@@ -37,6 +37,7 @@ import 'package:finamp/screens/headphone_eq_screen.dart';
 import 'package:finamp/screens/analyzer_settings_screen.dart';
 import 'package:finamp/screens/updates_settings_screen.dart';
 import 'package:finamp/screens/bug_reports_settings_screen.dart';
+import 'package:finamp/screens/backup_settings_screen.dart';
 import 'dart:io' show Platform;
 import 'package:finamp/services/client_certificate_installer.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
@@ -326,6 +327,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             leading: const Icon(TablerIcons.bug),
             title: Text(AppLocalizations.of(context)!.bugReports),
             onTap: () => Navigator.of(context).pushNamed(BugReportsSettingsScreen.routeName),
+          ),
+          ListTile(
+            leading: const Icon(TablerIcons.database_export),
+            title: Text(AppLocalizations.of(context)!.settingsBackup),
+            subtitle: Text(AppLocalizations.of(context)!.settingsBackupSubtitle),
+            onTap: () => Navigator.of(context).pushNamed(BackupSettingsScreen.routeName),
           ),
           ListTile(
             leading: const Icon(Icons.language),

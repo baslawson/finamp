@@ -25,6 +25,7 @@ import 'package:finamp/models/locale_adapter.dart';
 import 'package:finamp/models/music_models.dart';
 import 'package:finamp/screens/analyzer_settings_screen.dart';
 import 'package:finamp/screens/updates_settings_screen.dart';
+import 'package:finamp/screens/backup_settings_screen.dart';
 import 'package:finamp/screens/bug_reports_settings_screen.dart';
 import 'package:finamp/components/bug_report_overlay.dart';
 import 'package:finamp/screens/vibe_search_screen.dart';
@@ -115,6 +116,7 @@ import 'package:finamp/services/network_status.dart';
 import 'package:finamp/services/playback_history_service.dart';
 import 'package:finamp/services/playon_service.dart';
 import 'package:finamp/services/queue_service.dart';
+import 'package:finamp/services/settings_backup_service.dart';
 import 'package:finamp/services/theme_provider.dart';
 import 'package:finamp/services/ui_overlay_setter_observer.dart';
 import 'package:finamp/services/widget_bindings_observer_provider.dart';
@@ -208,6 +210,9 @@ Future<void> main(List<String> args, {bool integrationTesting = false, bool logi
     _mainLog.info("Setup edge-to-edge overlay");
     await setupHive();
     _mainLog.info("Setup hive and isar");
+    // Before anything reads a setting, and before the migrations, which bring settings from an older version up to date.
+    final restored = await SettingsBackupService.instance.applyPrepared();
+    if (restored != null) showRestoreResult(restored);
     // Apply the persisted verbose logging preference now that settings exist.
     applyLogLevel();
     _migrateDownloadLocations();
@@ -1188,6 +1193,7 @@ class FinampApp extends ConsumerWidget {
         AnalyzerSettingsScreen.routeName: (context) => const AnalyzerSettingsScreen(),
         UpdatesSettingsScreen.routeName: (context) => const UpdatesSettingsScreen(),
         BugReportsSettingsScreen.routeName: (context) => const BugReportsSettingsScreen(),
+        BackupSettingsScreen.routeName: (context) => const BackupSettingsScreen(),
         ServerHubScreen.routeName: (context) => const ServerHubScreen(),
         VibeSearchScreen.routeName: (context) => const VibeSearchScreen(),
         InteractionSettingsScreen.routeName: (context) => const InteractionSettingsScreen(),

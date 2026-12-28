@@ -40,12 +40,14 @@ object MusicAlarm {
 
     /** Saves the alarm and schedules it. Returns the next ring time, or null when it's off. */
     fun save(context: Context, settings: Settings): Long? {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean("enabled", settings.enabled)
             .putInt("hour", settings.hour)
             .putInt("minute", settings.minute)
             .putInt("days", settings.days)
-            .apply()
+            // Written before this returns: an import counts as done only once everything is.
+            .commit()
+        check(saved) { "Couldn't save the alarm" }
         return schedule(context)
     }
 
@@ -146,7 +148,8 @@ class MusicAlarmReceiver : BroadcastReceiver() {
             val settings = MusicAlarm.load(context)
             if (!intent.getBooleanExtra(MusicAlarm.EXTRA_SNOOZE, false) && settings.days == 0) {
                 // A one-time alarm turns itself off once it has rung.
-                MusicAlarm.save(context, settings.copy(enabled = false))
+                // Failing to save that mustn't stop it ringing.
+                runCatching { MusicAlarm.save(context, settings.copy(enabled = false)) }
                 return
             }
         }

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 // in MainActivity are then missing, so these must be in BackgroundChannels, which every engine gets.
 const _neededWithoutScreen = [
   "audio_devices",
+  "backup",
   "client_certificate",
   "crossfade",
   "dj_voice",

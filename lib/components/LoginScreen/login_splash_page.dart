@@ -1,6 +1,7 @@
 import 'package:finamp/components/Buttons/cta_huge.dart';
 import 'package:finamp/components/finamp_icon.dart';
 import 'package:finamp/l10n/app_localizations.dart';
+import 'package:finamp/screens/backup_settings_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
 
@@ -50,6 +51,13 @@ class LoginSplashPage extends StatelessWidget {
               text: AppLocalizations.of(context)!.loginFlowGetStarted,
               icon: TablerIcons.music,
               onPressed: onGetStartedPressed,
+            ),
+            const SizedBox(height: 16),
+            TextButton.icon(
+              icon: const Icon(TablerIcons.database_import),
+              label: Text(AppLocalizations.of(context)!.settingsBackupFromLogin),
+              // The login pages have a navigator of their own, which doesn't know the app's other screens.
+              onPressed: () => Navigator.of(context, rootNavigator: true).pushNamed(BackupSettingsScreen.routeName),
             ),
           ],
         ),
