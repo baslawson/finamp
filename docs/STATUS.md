@@ -5,12 +5,12 @@ Working notes for this fork. This repository is public: no server addresses, acc
 ## Where things are
 
 - Branch `library-search`, pushed to the `fork` remote (`baslawson/finamp`). `origin` is upstream `jmshrv/finamp`.
-- Latest release: **1.6.104** (`ac5e797a`), built from `4a69325e`: the four fixes below. Before it, 1.6.103 (`535bc9f0`): Backup & restore.
+- Latest release: **1.6.105** (`d20afe77`), built from `f4dce8bd`: Settings and the side menu in groups. Before it, 1.6.104 (`ac5e797a`): the four fixes below.
 - Release steps:
   1. Commit the change. Its message body becomes the release notes, so write it for users.
   2. Commit the `pubspec.yaml` version bump as `Release X.Y.Z`, directly after it.
   3. Tag `vX.Y.Z` and push the branch and the tag. `release-plus.yml` tests, builds the signed APKs and publishes.
-- **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.104). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
+- **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.105). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
 - Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,659 tests on 2026-12-29). The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
@@ -46,7 +46,8 @@ Not done yet:
 - **"Listening enhancements" is gone.** Its options are on Songs to leave out (repeats, other versions, blocked artists), Bluetooth sound profiles, Keep upcoming songs ready, and Radio & mixes (don't learn from this session). The old route opens Songs to leave out.
 - **DJ transitions** moved from the analyzer page to Song transitions, next to crossfade, and harmonic mixing for Radio to Radio & mixes. The analyzer page links to both.
 - **Server hub** is in the side menu under Karaoke & party, and the analyzer page links to it. The server's own web page (`analyzer/hub_web/hub.js`) no longer says it's in Settings; that text still has to go to the server.
-- Reviewed by Codex and an independent reviewer. Not tried on a phone yet.
+- Reviewed by Codex and an independent reviewer. The last three small fixes after their final check (the expired-link text, the keyboard with a screen reader on rows such as Language, sliders found by their whole name) are tested but weren't reviewed again.
+- Not tried on a phone yet. To check there: the Android-only rows (Headphone EQ, Music alarm, Car, night & lock screen, Updates), and that the keyboard stays away after opening a search result and going back.
 
 ## 1.6.104: four fixes from the logs (2026-12-29)
 
