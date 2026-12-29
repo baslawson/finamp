@@ -5,12 +5,12 @@ Working notes for this fork. This repository is public: no server addresses, acc
 ## Where things are
 
 - Branch `library-search`, pushed to the `fork` remote (`baslawson/finamp`). `origin` is upstream `jmshrv/finamp`.
-- Latest release: **1.6.105** (`d20afe77`), built from `f4dce8bd`: Settings and the side menu in groups. Before it, 1.6.104 (`ac5e797a`): the four fixes below.
+- Latest release: **1.6.106** (`e27943e7`), built from `6a307cc0`: plays without a signal sent afterwards, and small fixes. Before it, 1.6.105 (`d20afe77`): Settings and the side menu in groups.
 - Release steps:
   1. Commit the change. Its message body becomes the release notes, so write it for users.
   2. Commit the `pubspec.yaml` version bump as `Release X.Y.Z`, directly after it.
   3. Tag `vX.Y.Z` and push the branch and the tag. `release-plus.yml` tests, builds the signed APKs and publishes.
-- **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.105). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
+- **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.106). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
 - Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,724 tests on 2026-12-30). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
@@ -39,7 +39,7 @@ Not done yet:
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
 
-## 1.6.106: plays without a signal, and small fixes (2026-12-30, not released)
+## 1.6.106: plays without a signal, and small fixes (2026-12-30)
 
 1. **Plays Jellyfin didn't hear about are sent later** (`missed_plays_service.dart`, `_Play` in `playback_history_service.dart`). Jellyfin 12.4 counts a play when it's told a song *started*, so only a start that never arrived loses one; a failed stop report doesn't. That happens without a signal and in offline mode.
    - A play is kept after 30 s heard (half of a song shorter than a minute), in `missed_plays.jsonl`, so closing the app doesn't lose it. It's sent as soon as Jellyfin answers something again, or by itself after 1, 2, 4… up to 16 minutes, with `POST /UserPlayedItems/{id}` and the time it started. That endpoint adds 1 to the play count and sets the date it's given, also an older one, so the later of the two dates is sent.
