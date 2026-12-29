@@ -3,7 +3,7 @@ import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/menus/components/menuEntries/menu_entry.dart';
 import 'package:finamp/models/jellyfin_models.dart';
-import 'package:finamp/screens/listening_enhancements_screen.dart';
+import 'package:finamp/screens/songs_to_leave_out_screen.dart';
 import 'package:finamp/services/listening_preferences.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:flutter/material.dart';
@@ -134,7 +134,7 @@ class _ListeningChoicesDialogState extends State<ListeningChoicesDialog> {
                   TextButton(
                     onPressed: () {
                       Navigator.of(context).pop();
-                      Navigator.of(context).pushNamed(ListeningEnhancementsScreen.routeName);
+                      Navigator.of(context).pushNamed(SongsToLeaveOutScreen.routeName);
                     },
                     child: Text(context.l10n.listeningManage),
                   ),

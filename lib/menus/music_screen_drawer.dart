@@ -1,16 +1,3 @@
-import 'package:finamp/screens/quiz_screen.dart';
-import 'package:finamp/screens/on_this_day_screen.dart';
-import 'package:finamp/screens/smart_playlists_screen.dart';
-import 'package:finamp/screens/radio_controls_screen.dart';
-import 'package:finamp/screens/visualizer_screen.dart';
-import 'package:finamp/screens/running_screen.dart';
-import 'package:finamp/screens/car_mode_screen.dart';
-import 'package:finamp/screens/alarm_screen.dart';
-import 'package:finamp/screens/playlist_import_screen.dart';
-import 'package:finamp/screens/party_mode_screen.dart';
-import 'package:finamp/screens/sleep_sounds_screen.dart';
-import 'package:finamp/services/alarm_service.dart';
-import 'package:finamp/screens/new_releases_screen.dart';
 import 'dart:io';
 import 'dart:math';
 
@@ -18,15 +5,12 @@ import 'package:finamp/components/HomeScreen/finamp_music_screen_header.dart';
 import 'package:finamp/components/MusicScreen/offline_mode_status_label.dart';
 import 'package:finamp/components/MusicScreen/offline_mode_switch_list_tile.dart';
 import 'package:finamp/components/MusicScreen/view_list_tile.dart';
+import 'package:finamp/components/SettingsScreen/app_places.dart';
 import 'package:finamp/components/finamp_icon.dart';
 import 'package:finamp/l10n/app_localizations.dart';
+import 'package:finamp/menus/side_menu_places.dart';
 import 'package:finamp/models/finamp_models.dart';
-import 'package:finamp/screens/downloads_screen.dart';
 import 'package:finamp/screens/logs_screen.dart';
-import 'package:finamp/screens/playback_history_screen.dart';
-import 'package:finamp/screens/listen_together_screen.dart';
-import 'package:finamp/screens/year_in_music_screen.dart';
-import 'package:finamp/screens/queue_restore_screen.dart';
 import 'package:finamp/screens/settings_screen.dart';
 import 'package:finamp/services/downloads_service.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
@@ -35,7 +19,6 @@ import 'package:finamp/services/server_info_provider.dart';
 import 'package:flex_color_picker/flex_color_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
 import 'package:get_it/get_it.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -152,159 +135,22 @@ class MusicScreenDrawer extends ConsumerWidget {
                       ),
                       const OfflineModeSwitchListTile(),
                       const OfflineModeStatusLabel(),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(Icons.file_download, size: 20.0),
+                      for (final group in sideMenuGroups(context.l10n)) ...[
+                        PlaceGroupHeading(
+                          group.title!,
+                          padding: const EdgeInsetsDirectional.only(start: 16, end: 8, top: 14, bottom: 2),
                         ),
-                        title: Text(AppLocalizations.of(context)!.downloads, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(DownloadsScreen.routeName),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(TablerIcons.clock, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.playbackHistory, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(PlaybackHistoryScreen.routeName),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(TablerIcons.confetti, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.yearInMusic, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(YearInMusicScreen.routeName),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(TablerIcons.calendar_star, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.newReleases, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(NewReleasesScreen.routeName),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(TablerIcons.car, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.carMode, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(CarModeScreen.routeName),
-                        dense: true,
-                      ),
-                      if (AlarmService.supported)
-                        ListTile(
-                          leading: const Padding(
-                            padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                            child: Icon(TablerIcons.alarm, size: 20.0),
+                        for (final place in group.places)
+                          ListTile(
+                            leading: Padding(
+                              padding: const EdgeInsets.only(left: 2.0, right: 12.0),
+                              child: Icon(place.icon, size: 20.0),
+                            ),
+                            title: Text(place.title, style: const TextStyle(fontSize: 15.0)),
+                            onTap: () => place.open(context),
+                            dense: true,
                           ),
-                          title: Text(AppLocalizations.of(context)!.alarm, style: TextStyle(fontSize: 15.0)),
-                          onTap: () => Navigator.of(context).pushNamed(AlarmScreen.routeName),
-                          dense: true,
-                        ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(TablerIcons.playlist_add, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.importPlaylist, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(PlaylistImportScreen.routeName),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(TablerIcons.confetti, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.partyMode, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(PartyModeScreen.routeName),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(TablerIcons.moon_stars, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.sleepSounds, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(SleepSoundsScreen.routeName),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(TablerIcons.bulb, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.quiz, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(QuizScreen.routeName),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(TablerIcons.calendar_heart, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.onThisDay, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(OnThisDayScreen.routeName),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(TablerIcons.playlist_add, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.smartPlaylists, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(SmartPlaylistsScreen.routeName),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Icon(Icons.radio),
-                        title: Text(AppLocalizations.of(context)!.radioControls),
-                        onTap: () => Navigator.of(
-                          context,
-                        ).push(MaterialPageRoute<void>(builder: (_) => const RadioControlsScreen())),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(TablerIcons.wave_sine, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.visualizer, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(VisualizerScreen.routeName),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(TablerIcons.run, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.runningMode, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(RunningScreen.routeName),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(TablerIcons.users_group, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.listenTogether, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(ListenTogetherScreen.routeName),
-                        dense: true,
-                      ),
-                      ListTile(
-                        leading: const Padding(
-                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
-                          child: Icon(Icons.auto_delete, size: 20.0),
-                        ),
-                        title: Text(AppLocalizations.of(context)!.queuesScreen, style: TextStyle(fontSize: 15.0)),
-                        onTap: () => Navigator.of(context).pushNamed(QueueRestoreScreen.routeName),
-                        dense: true,
-                      ),
+                      ],
                     ]),
                   ),
                   // This causes an error when logging out if we show this widget

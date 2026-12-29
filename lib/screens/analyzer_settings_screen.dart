@@ -1,10 +1,10 @@
 import 'package:finamp/components/global_snackbar.dart';
-import 'package:finamp/components/harmonic_mixing_switch.dart';
 import 'package:finamp/extensions/localizations.dart';
-import 'package:finamp/services/analyzer_service.dart';
-import 'package:finamp/services/dj_transition_service.dart';
-import 'package:finamp/services/radio_tuning.dart';
+import 'package:finamp/screens/crossfade_settings_screen.dart';
 import 'package:finamp/screens/library_health_screen.dart';
+import 'package:finamp/screens/mixes_settings_screen.dart';
+import 'package:finamp/screens/server_hub_screen.dart';
+import 'package:finamp/services/analyzer_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -23,8 +23,6 @@ class AnalyzerSettingsScreen extends StatefulWidget {
 class _AnalyzerSettingsScreenState extends State<AnalyzerSettingsScreen> {
   final _url = TextEditingController();
   final _token = TextEditingController();
-  bool _transitions = false;
-  bool _harmonic = HarmonicMixing.enabled;
   bool _testing = false;
   String? _status;
 
@@ -35,12 +33,6 @@ class _AnalyzerSettingsScreenState extends State<AnalyzerSettingsScreen> {
       _url.text = settings.url ?? "";
       _token.text = settings.token ?? "";
       if (settings.url != null) _test();
-    });
-    DjTransitionService.isEnabled().then((enabled) {
-      if (mounted) setState(() => _transitions = enabled);
-    });
-    HarmonicMixing.load().then((enabled) {
-      if (mounted) setState(() => _harmonic = enabled);
     });
   }
 
@@ -111,33 +103,28 @@ class _AnalyzerSettingsScreenState extends State<AnalyzerSettingsScreen> {
           if (_testing) const Padding(padding: EdgeInsets.only(top: 12), child: LinearProgressIndicator()),
           if (_status != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_status!)),
           const Divider(height: 32),
-          SwitchListTile(
+          Text(context.l10n.analyzerUsedFor, style: Theme.of(context).textTheme.titleMedium),
+          ListTile(
             contentPadding: EdgeInsets.zero,
-            title: Text(context.l10n.djTransitions),
-            subtitle: Text(context.l10n.djTransitionsDescription),
-            value: _transitions,
-            onChanged: (enabled) async {
-              if (enabled && !await AnalyzerService.isConfigured()) {
-                GlobalSnackbar.message((context) => context.l10n.analyzerNotSetUp);
-              }
-              await DjTransitionService.setEnabled(enabled);
-              if (mounted) setState(() => _transitions = enabled);
-            },
+            leading: const Icon(TablerIcons.arrows_shuffle_2),
+            title: Text(context.l10n.songTransitions),
+            subtitle: Text(context.l10n.djTransitions),
+            onTap: () => Navigator.of(context).pushNamed(CrossfadeSettingsScreen.routeName),
           ),
-          SwitchListTile(
+          ListTile(
             contentPadding: EdgeInsets.zero,
-            title: Text(context.l10n.harmonicMixingRadio),
-            subtitle: Text(context.l10n.harmonicMixingDescription),
-            value: _harmonic,
-            onChanged: (enabled) async {
-              if (enabled && !await AnalyzerService.isConfigured()) {
-                GlobalSnackbar.message((context) => context.l10n.analyzerNotSetUp);
-              }
-              await HarmonicMixing.setEnabled(enabled);
-              if (mounted) setState(() => _harmonic = enabled);
-            },
+            leading: const Icon(Icons.radio),
+            title: Text(context.l10n.radioAndMixes),
+            subtitle: Text(context.l10n.harmonicMixingRadio),
+            onTap: () => Navigator.of(context).pushNamed(MixesSettingsScreen.routeName),
           ),
-          if (_harmonic) const HarmonicStrengthSlider(padding: EdgeInsets.only(bottom: 8)),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.dns),
+            title: Text(context.l10n.serverHub),
+            subtitle: Text(context.l10n.serverHubSummary),
+            onTap: () => Navigator.of(context).pushNamed(ServerHubScreen.routeName),
+          ),
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(TablerIcons.stethoscope),

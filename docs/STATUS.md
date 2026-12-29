@@ -13,7 +13,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 - **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.104). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,547 tests on 2026-12-29). The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,659 tests on 2026-12-29). The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -38,6 +38,15 @@ Not done yet:
 - Tugtainer's settings haven't been checked. They're in its main instance, which needs a login. Since 7 November its agent has only listed containers and inspected images, never updated one. With Jellyfin pinned, this only matters for the other containers.
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
+
+## 1.6.105: Settings and the side menu in groups (2026-12-29)
+
+- **Settings holds settings, the side menu holds features**, each in groups with headings. What's in them is listed in `settings_places.dart` and `side_menu_places.dart`; the screens draw those lists. Saved settings didn't change, only the places.
+- **A search at the top of Settings** finds an option by name, and the features in the side menu too (`searchPlaces` in `app_places.dart`). A new option has to be added to its page's `options` in `settings_places.dart`; `test/settings_places_test.dart` fails if a switch or field isn't there. It doesn't see sliders whose name includes their value: add those by hand.
+- **"Listening enhancements" is gone.** Its options are on Songs to leave out (repeats, other versions, blocked artists), Bluetooth sound profiles, Keep upcoming songs ready, and Radio & mixes (don't learn from this session). The old route opens Songs to leave out.
+- **DJ transitions** moved from the analyzer page to Song transitions, next to crossfade, and harmonic mixing for Radio to Radio & mixes. The analyzer page links to both.
+- **Server hub** is in the side menu under Karaoke & party, and the analyzer page links to it. The server's own web page (`analyzer/hub_web/hub.js`) no longer says it's in Settings; that text still has to go to the server.
+- Reviewed by Codex and an independent reviewer. Not tried on a phone yet.
 
 ## 1.6.104: four fixes from the logs (2026-12-29)
 

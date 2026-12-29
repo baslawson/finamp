@@ -66,7 +66,7 @@ function link(pageName, capability, publicUrl) { return (publicUrl ? publicUrl +
 async function copy(value) { try { await navigator.clipboard.writeText(value); notice('Link copied'); } catch (_) { prompt('Copy this link:', value); } }
 function showPairing() {
   root.replaceChildren(el('h1','Karaoke on your TV'));
-  const panel = card('Connect this screen', 'In Finamp, open Settings → Server hub → TV karaoke. Enter the code shown on your phone.');
+  const panel = card('Connect this screen', 'In Finamp, open Server hub → TV karaoke. Enter the code shown on your phone.');
   const code = input(panel, 'Pairing code', '', 'text'); code.inputMode = 'numeric'; code.maxLength = 6;
   panel.append(button('Connect TV', async () => {
     const result = await api('/api/pair', 'POST', {code:code.value}, '');
@@ -243,7 +243,7 @@ async function syncAdmin() {
   const list=el('div',null,'list'); sync.history.slice(0,30).forEach(play=>{const song=byId.get(play.song);if(song)append(list,append(el('div',null,'song'),append(el('div'),el('strong',song.name),el('small',`${song.artist} · ${new Date(play.startedMs).toLocaleString()}`))));});panel.append(list);root.append(panel);
 }
 function debounce(action) { let timer; return()=>{clearTimeout(timer);timer=setTimeout(()=>act(action),350);}; }
-function failed(error) { document.getElementById('connection').textContent='Disconnected'; root.replaceChildren(el('h1','Open your server hub from Finamp'),el('p',error.message||'This link may have expired.','muted'),el('p','Settings → Server hub → Open server controls')); }
+function failed(error) { document.getElementById('connection').textContent='Disconnected'; root.replaceChildren(el('h1','Open your server hub from Finamp'),el('p',error.message||'This link may have expired.','muted'),el('p','Server hub → Open server controls')); }
 // The room was closed (or expired, or its link replaced): there is nothing left to wait for.
 function roomGone(error) { return [401, 403, 404].includes(error?.status); }
 function leaveRoom(message) {
@@ -255,7 +255,7 @@ function leaveRoom(message) {
   if (page === 'tv') showPairing(); else root.replaceChildren(el('h1','This karaoke room was closed'),el('p',message,'muted'));
   notice('This karaoke room was closed');
 }
-function welcome() { root.replaceChildren(el('h1','Your music server, connected'),el('p','Open Finamp → Settings → Server hub to manage Radio, TV karaoke, overnight jobs, audio health and backups.','muted'),button('Connect a TV screen',()=>location.assign(base+'/tv/'))); }
+function welcome() { root.replaceChildren(el('h1','Your music server, connected'),el('p','Open Server hub in Finamp to manage Radio, TV karaoke, overnight jobs, audio health and backups.','muted'),button('Connect a TV screen',()=>location.assign(base+'/tv/'))); }
 
 let tvAudio, tvStart, armed=false, mediaKey='', appliedRevision=-1, lyrics=[], lastLine=-2, tvStatus, tvTitle, tvArtist, lyricBox, progress, qrImage, lastReport=0;
 let lyricsKey='', lyricsSong='', lyricsPending=false, lyricsRetry=0;

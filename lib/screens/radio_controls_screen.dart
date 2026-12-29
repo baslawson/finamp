@@ -6,7 +6,7 @@ import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/analyzer_service.dart';
 import 'package:finamp/services/dj_voice_service.dart';
 import 'package:finamp/screens/dj_voice_settings_screen.dart';
-import 'package:finamp/screens/listening_enhancements_screen.dart';
+import 'package:finamp/screens/songs_to_leave_out_screen.dart';
 import 'package:finamp/screens/offline_mixes_screen.dart';
 import 'package:finamp/services/artist_spacing.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
@@ -328,7 +328,7 @@ class _RadioControlsScreenState extends State<RadioControlsScreen> {
                 TextButton.icon(
                   icon: const Icon(Icons.block),
                   label: Text(context.l10n.radioBlockedArtists),
-                  onPressed: () => Navigator.of(context).pushNamed(ListeningEnhancementsScreen.routeName),
+                  onPressed: () => Navigator.of(context).pushNamed(SongsToLeaveOutScreen.routeName),
                 ),
                 const Divider(),
                 Row(

@@ -1,5 +1,8 @@
 import 'dart:async';
-import 'package:finamp/screens/listening_enhancements_screen.dart';
+import 'package:finamp/screens/mixes_settings_screen.dart';
+import 'package:finamp/screens/offline_reserve_screen.dart';
+import 'package:finamp/screens/songs_to_leave_out_screen.dart';
+import 'package:finamp/screens/sound_profiles_screen.dart';
 import 'package:finamp/services/listening_preferences.dart';
 import 'package:finamp/services/device_sound_profiles.dart';
 import 'package:finamp/services/rolling_reserve_service.dart';
@@ -1188,7 +1191,11 @@ class FinampApp extends ConsumerWidget {
         AudioServiceSettingsScreen.routeName: (context) => const AudioServiceSettingsScreen(),
         VolumeNormalizationSettingsScreen.routeName: (context) => const VolumeNormalizationSettingsScreen(),
         HeadphoneEqScreen.routeName: (context) => const HeadphoneEqScreen(),
-        ListeningEnhancementsScreen.routeName: (context) => const ListeningEnhancementsScreen(),
+        SongsToLeaveOutScreen.routeName: (context) => const SongsToLeaveOutScreen(),
+        SongsToLeaveOutScreen.oldRouteName: (context) => const SongsToLeaveOutScreen(),
+        SoundProfilesScreen.routeName: (context) => const SoundProfilesScreen(),
+        OfflineReserveScreen.routeName: (context) => const OfflineReserveScreen(),
+        MixesSettingsScreen.routeName: (context) => const MixesSettingsScreen(),
         SmartDownloadsScreen.routeName: (context) => const SmartDownloadsScreen(),
         AnalyzerSettingsScreen.routeName: (context) => const AnalyzerSettingsScreen(),
         UpdatesSettingsScreen.routeName: (context) => const UpdatesSettingsScreen(),
