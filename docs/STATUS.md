@@ -5,12 +5,12 @@ Working notes for this fork. This repository is public: no server addresses, acc
 ## Where things are
 
 - Branch `library-search`, pushed to the `fork` remote (`baslawson/finamp`). `origin` is upstream `jmshrv/finamp`.
-- Latest release: **1.6.103** (`535bc9f0`), built from `03a86560`: Backup & restore. The fixes under "After 1.6.103" below are committed but **not released yet**.
+- Latest release: **1.6.104** (`ac5e797a`), built from `4a69325e`: the four fixes below. Before it, 1.6.103 (`535bc9f0`): Backup & restore.
 - Release steps:
   1. Commit the change. Its message body becomes the release notes, so write it for users.
   2. Commit the `pubspec.yaml` version bump as `Release X.Y.Z`, directly after it.
   3. Tag `vX.Y.Z` and push the branch and the tag. `release-plus.yml` tests, builds the signed APKs and publishes.
-- **GitHub Actions doesn't run for this repository** (since 1.6.103). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
+- **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.104). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
 - Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,547 tests on 2026-12-29). The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
@@ -39,7 +39,7 @@ Not done yet:
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
 
-## After 1.6.103: four fixes from the logs (2026-12-29)
+## 1.6.104: four fixes from the logs (2026-12-29)
 
 Found in the phone's log of 28 November to 28 December (1.6.102) and the server's logs.
 
@@ -131,8 +131,8 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 ## To check next
 
 - **Backup & restore (1.6.103):** export on one phone and import on another; check the logins, keys and settings.
-- **The connection fix, once it's released:** play a streamed song with the screen off and switch off Wi-Fi and mobile data for a minute. It should stay on the same song, keep its notification, and go on by itself. Also: Next twice quickly while waiting with shuffle on, pause and play while waiting, and a phone call while waiting.
-- **Smart Downloads, once it's released:** turn it on and see the playlist appear.
+- **The connection fix (1.6.104):** play a streamed song with the screen off and switch off Wi-Fi and mobile data for a minute. It should stay on the same song, keep its notification, and go on by itself. Also: Next twice quickly while waiting with shuffle on, pause and play while waiting, and a phone call while waiting.
+- **Smart Downloads (1.6.104):** turn it on and see the playlist appear.
 - **Analyzer:** from 1 January the number of failed songs should be down from 119 to about 3.
 - **GitHub Actions:** find out why it's off (see the release steps).
 - Nothing open for the playlist skip: it was confirmed on 2026-12-28 (see 1.6.102 above). The next weekly full check, due from 31 December, should log `Playlist skip checked on Jellyfin 12.4.0: …` again.
@@ -148,11 +148,11 @@ Already fixed, or not seen again. No need to re-investigate unless they come bac
 
 | Problem | Status |
 |---|---|
-| `POST /Playlists` 400 on `IsPublic` | Fixed: an empty value is left out. Last seen 28 October. The 400 on 28 November was about `Ids`, see "After 1.6.103" |
+| `POST /Playlists` 400 on `IsPublic` | Fixed: an empty value is left out. Last seen 28 October. The 400 on 28 November was about `Ids`, see "1.6.104" |
 | Play On retrying without a network | Fixed in 1.6.92 (`waitForNetwork`). Last seen 2 November |
 | `MissingPluginException` on background engines | `BackgroundChannels.kt` registers them. Last seen 31 October |
 | Screen wakelock `PlatformException` | Goes through `screen_wakelock.dart` now. Seen once, 5 November |
-| Songs skipped on HTTP 500 and 404 | None since 29 October. Cause never established. The skips of 26 December were the disco compilation and lost signal, see "After 1.6.103" |
+| Songs skipped on HTTP 500 and 404 | None since 29 October. Cause never established. The skips of 26 December were the disco compilation and lost signal, see "1.6.104" |
 | `bool`/`double?` cast in `ScrollPosition.restoreScrollOffset` | Not seen since 26 October (115 times in one hour). **Cause never found**, so it may return |
 | Null check in `scrollToKey` (`queue_list.dart:85`) | Not seen since 27 October. Code not rechecked |
 
