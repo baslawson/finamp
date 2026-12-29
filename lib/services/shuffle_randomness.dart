@@ -9,11 +9,14 @@ class ShuffleRandomness {
 
   /// A stable baseline for a randomly sampled library pool. Sampling still
   /// varies which songs are available; the slider controls their play order.
-  static List<BaseItemDto> libraryOrder(List<BaseItemDto> tracks) => List.of(tracks)
-    ..sort((a, b) {
-      final name = (a.nameForSorting ?? a.name ?? '').compareTo(b.nameForSorting ?? b.name ?? '');
-      return name == 0 ? a.id.raw.compareTo(b.id.raw) : name;
-    });
+  static List<BaseItemDto> libraryOrder(List<BaseItemDto> tracks) {
+    final named = [for (final track in tracks) (name: track.nameForSorting ?? track.name ?? '', track: track)]
+      ..sort((a, b) {
+        final name = a.name.compareTo(b.name);
+        return name == 0 ? a.track.id.raw.compareTo(b.track.id.raw) : name;
+      });
+    return [for (final entry in named) entry.track];
+  }
 
   static List<T> order<T>(List<T> items, int percentage, {Random? random}) {
     final amount = percentage.clamp(0, 100) / 100;

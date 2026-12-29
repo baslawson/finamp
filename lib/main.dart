@@ -73,6 +73,7 @@ import 'package:finamp/services/new_releases_service.dart';
 import 'package:finamp/services/night_mode_service.dart';
 import 'package:finamp/services/crossfade_service.dart';
 import 'package:finamp/services/dj_voice_service.dart';
+import 'package:finamp/services/missed_plays_service.dart';
 import 'package:finamp/services/scrobble_service.dart';
 import 'package:finamp/screens/car_mode_screen.dart';
 import 'package:finamp/screens/car_mode_settings_screen.dart';
@@ -576,6 +577,7 @@ Future<void> _setupPlaybackServices() async {
   unawaited(DjVoiceService.initialize());
   unawaited(CarModeService.initialize());
   unawaited(ScrobbleService.flush());
+  unawaited(MissedPlaysService.send());
   unawaited(Future<void>.delayed(const Duration(seconds: 30), _checkNewReleases));
   unawaited(RollingReserveService.initialize());
   unawaited(GenreEqService.initialize());

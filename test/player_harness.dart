@@ -187,6 +187,13 @@ class Queue extends Fake implements QueueService {
   List<FinampQueueItem> peekQueue({int? next, int previous = 0, bool current = false}) => [];
   @override
   FinampLoopMode get loopMode => FinampLoopMode.none;
+
+  /// Whether the next queue is the same one reloaded.
+  bool reloading = false;
+  @override
+  bool isReloadOf(String? before, String id) => reloading;
+  @override
+  bool wasReloaded(String id) => reloading;
   @override
   Logger get queueServiceLogger => Logger('queue');
   final infos = BehaviorSubject<FinampQueueInfo?>.seeded(null);

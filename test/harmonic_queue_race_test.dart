@@ -116,6 +116,8 @@ class _Player extends Fake implements MusicPlayerBackgroundTask {
   @override
   bool get paused => true;
   @override
+  Duration playbackPosition = Duration.zero;
+  @override
   SequenceState get sequenceState => SequenceState(
     sequence: [...sources],
     currentIndex: index,
@@ -194,6 +196,13 @@ class _Player extends Fake implements MusicPlayerBackgroundTask {
     sources.removeAt(index);
     order.removeRange(index, index + 1);
   }
+
+  @override
+  bool get heldForNews => false;
+  @override
+  final pauseRequests = StreamController<PauseBy>.broadcast();
+  @override
+  final playRequests = StreamController<void>.broadcast();
 
   @override
   Future<void> moveFinampQueueItem(int oldIndex, int newIndex) {
@@ -1258,6 +1267,54 @@ void main() {
       expect(queue.harmonicOrder, isTrue);
       expect(queue.playbackOrder, FinampPlaybackOrder.linear);
       expect(player.mode, AudioServiceShuffleMode.none);
+    });
+  });
+
+  test('the song that plays goes on as itself in a reloaded queue, others do not', () async {
+    await exercise((queue, player) async {
+      (GetIt.instance<DownloadsService>() as _Downloads).downloaded.addAll({
+        for (final track in tracks)
+          track.id: DownloadStub.fromItem(type: DownloadItemType.track, item: track).asItem(null),
+      });
+      String playing() => queue.getQueue().currentTrack!.id;
+      final first = playing();
+      await queue.reloadQueue();
+      final second = playing();
+      expect(second, isNot(first));
+      expect(queue.isReloadOf(first, second), isTrue);
+      expect((queue.wasReloaded(first), queue.wasReloaded(second)), (true, false));
+      await queue.reloadQueue();
+      final third = playing();
+      expect(queue.isReloadOf(second, third), isTrue);
+      expect(queue.isReloadOf(first, third), isTrue, reason: "it may not have been told about the one between");
+      expect(queue.isReloadOf(first, queue.getQueue().queue.first.id), isFalse);
+      expect(queue.isReloadOf(null, third), isFalse);
+      // Without the current song's download the next one takes over.
+      (GetIt.instance<DownloadsService>() as _Downloads).downloaded.remove(tracks.first.id);
+      await queue.reloadQueue();
+      expect(queue.getQueue().currentTrack!.baseItemId, isNot(tracks.first.id));
+      expect(queue.isReloadOf(third, playing()), isFalse);
+    });
+  });
+
+  test("changing the queue of a paused song keeps the song's place in the saved queue", () async {
+    await exercise((queue, player) async {
+      await queue.startPlayback(
+        items: tracks,
+        source: QueueService.savedQueueSource,
+        order: FinampPlaybackOrder.linear,
+        beginPlaying: false,
+      );
+      int? saved() => Hive.box<FinampStorableQueueInfo>('Queues').get('latest')!.currentTrackSeek;
+      player.playbackPosition = const Duration(seconds: 83);
+      queue.saveNow();
+      expect(saved(), 83000);
+      await queue.reorderByOffset(1, 2);
+      expect(saved(), 83000);
+      // Another song starts at its beginning.
+      player.index = 1;
+      await queue.reorderByOffset(1, 2);
+      expect(saved(), isNull);
     });
   });
 

@@ -212,6 +212,8 @@ dependency_overrides:
   # - iOS MPRemoteCommandCenter registration at configure time
   # - An iosKeepNowPlayingOnStop config flag
   # - The iOS playing-state fix from 0.18.20, not yet on pub.dev
+  # - https://github.com/ryanheise/audio_service/pull/1177: on Android 17, headset, notification and Android Auto
+  #   buttons stopped working once Android had put the playback service away and started it again
   # These keep Finamp as the system's resume candidate for CarPlay and
   # Bluetooth reconnects. The flag is part of
   # audio_service_platform_interface too, so both packages must be
@@ -219,12 +221,12 @@ dependency_overrides:
   audio_service:
     git:
       url: https://github.com/finamp-app/audio_service.git
-      ref: 77d8a1253cb34ab398e3e7bc364629f46089a897
+      ref: cb680333867d7885602af41cbfe53ba12bf00f07
       path: audio_service
   audio_service_platform_interface:
     git:
       url: https://github.com/finamp-app/audio_service.git
-      ref: 77d8a1253cb34ab398e3e7bc364629f46089a897
+      ref: cb680333867d7885602af41cbfe53ba12bf00f07
       path: audio_service_platform_interface
 
 # For information on the generic Dart part of this file, see the

@@ -149,6 +149,25 @@ void main() {
     });
   });
 
+  group("an automatic resync with Jellyfin hardly reachable", () {
+    final now = DateTime(2026, 12, 24, 18);
+    bool postponed({String? version, DateTime? last}) =>
+        DownloadsService.postponeResync(serverVersion: version, last: last, now: now);
+    DateTime ago(int days) => now.subtract(Duration(days: days));
+
+    test("is left for the next opportunity", () => expect(postponed(last: ago(1)), isTrue));
+
+    test("runs as usual once the version can be read", () {
+      expect(postponed(version: "12.4.0", last: ago(1)), isFalse);
+    });
+
+    test("isn't put off for ever, nor when none ever ran", () {
+      expect(postponed(last: ago(7)), isFalse);
+      expect(postponed(last: null), isFalse);
+      expect(postponed(last: now.add(const Duration(days: 1))), isFalse, reason: "the clock was set back");
+    });
+  });
+
   group("checking that playlist etags can be relied on", () {
     ({bool full, bool trusted, bool verify}) plan({String? version = "12.4.0", String? last, bool fullDue = false}) =>
         DownloadsService.etagPlan(serverVersion: version, lastCheck: last, fullDue: fullDue);

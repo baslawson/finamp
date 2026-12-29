@@ -152,6 +152,7 @@ class SettingsBackupService {
     "karaoke": "songs",
     "liner_notes": "a cache",
     "lyrics_translations": "a cache",
+    "missed_plays.jsonl": "plays still to be sent, which two phones would send twice",
     "new_releases.json": "a cache",
     "offline-dj": "mixes for this phone's downloads",
     "queue-reserve": "songs",

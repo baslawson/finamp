@@ -1,8 +1,20 @@
 import 'dart:io';
 import 'dart:convert';
 
+import 'package:audio_service/audio_service.dart';
+import 'package:finamp/models/finamp_models.dart' hide ContentType;
 import 'package:finamp/services/queue_reserve_cache.dart';
+import 'package:finamp/services/queue_service.dart';
+import 'package:finamp/services/rolling_reserve_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+class _Paths extends PathProviderPlatform {
+  _Paths(this.path);
+  final String path;
+  @override
+  Future<String?> getApplicationSupportPath() async => path;
+}
 
 void main() {
   late Directory root;
@@ -237,6 +249,57 @@ void main() {
     expect(await bounded.download(other, base.resolve('/audio'), wanted: () => true), false);
     expect(await bounded.contains(other), false);
     expect(await bounded.contains(key), true);
+  });
+  test('up to ten upcoming songs can be kept, and there is room for them', () async {
+    expect(
+      [
+        for (final songs in [-1, 0, 1, 3, 4, 7, 10, 99]) RollingReserveService.allowed(songs),
+      ],
+      [1, 1, 1, 3, 3, 5, 10, 10],
+    );
+    PathProviderPlatform.instance = _Paths(root.path);
+    final store = await RollingReserveService.cache;
+    expect(store.maxTotalBytes, greaterThanOrEqualTo(11 * store.maxFileBytes));
+    await store.close();
+  });
+  test('the songs kept ready follow the queue as it is now', () {
+    FinampQueueItem song(String id) => FinampQueueItem(
+      item: MediaItem(
+        id: id,
+        title: id,
+        extras: {
+          'itemJson': <String, dynamic>{'Id': id, 'Name': id, 'Type': 'Audio'},
+        },
+      ),
+      source: QueueService.savedQueueSource,
+    );
+    final songs = [for (final id in 'abcdefg'.split('')) song(id)];
+    FinampQueueInfo queue(int current, {List<FinampQueueItem> next = const []}) => FinampQueueInfo(
+      id: 'q',
+      previousTracks: songs.sublist(0, current),
+      currentTrack: songs[current],
+      nextUp: next,
+      queue: songs.sublist(current + 1),
+      source: QueueService.savedQueueSource,
+      saveState: SavedQueueState.saving,
+      sourceLibrary: null,
+    );
+    final wasCount = RollingReserveService.count;
+    addTearDown(() => RollingReserveService.count = wasCount);
+    RollingReserveService.count = 3;
+    List<String> kept(FinampQueueInfo queue) => [
+      for (final item in RollingReserveService.songsToKeep(queue)) item.item.id,
+    ];
+    expect(kept(queue(0)), ['a', 'b', 'c', 'd']);
+    expect(kept(queue(0, next: [song('x'), song('b')])), ['a', 'x', 'b', 'c'], reason: 'b only once');
+
+    bool still(int index, FinampQueueInfo now) =>
+        RollingReserveService.stillToKeep(songs[index], before: queue(0), now: now);
+    expect(still(3, queue(0)), isTrue);
+    expect(still(3, queue(0, next: [song('x')])), isFalse, reason: 'another song comes first now');
+    expect(still(1, queue(1)), isFalse, reason: 'it streams already');
+    expect(still(0, queue(0)), isTrue);
+    expect(still(0, queue(1)), isFalse);
   });
   test('a voice-copy lease prevents cleanup from deleting the source during a copy', () async {
     final voice = File('${root.path}/$key.voice.wav');

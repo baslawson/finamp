@@ -643,14 +643,22 @@ List<BaseItemDto> sortItems(List<BaseItemDto> itemsToSort, SortBy? sortBy, SortO
   if (sortBy == SortBy.random) {
     itemsToSort.shuffle();
   } else {
+    // Worked out once for each item: comparing thousands of songs asks for them a hundred thousand times.
+    final names = Map<BaseItemDto, String?>.identity();
+    if ((sortBy ?? SortBy.sortName) == SortBy.sortName) {
+      for (final item in itemsToSort) {
+        names[item] = item.nameForSorting;
+      }
+    }
     itemsToSort.sort((a, b) {
       switch (sortBy ?? SortBy.sortName) {
         case SortBy.sortName:
-          if (a.nameForSorting == null || b.nameForSorting == null) {
+          final (nameA, nameB) = (names[a], names[b]);
+          if (nameA == null || nameB == null) {
             // Returning 0 is the same as both being the same
             return 0;
           } else {
-            return a.nameForSorting!.compareTo(b.nameForSorting!);
+            return nameA.compareTo(nameB);
           }
         case SortBy.album:
           if (a.album == null || b.album == null) {

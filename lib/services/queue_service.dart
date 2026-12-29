@@ -208,6 +208,16 @@ class QueueService {
   SavedQueueState _savedQueueState = SavedQueueState.preInit;
   int _replacing = 0;
 
+  /// The song that goes on playing in a reloaded queue, where every entry gets a new id: its latest one, and the ones
+  /// it had before.
+  ({String id, Set<String> before})? _reloadedTrack;
+
+  /// Whether queue entry [id] is entry [before], still playing, in a queue that was reloaded since.
+  bool isReloadOf(String? before, String id) => _reloadedTrack?.id == id && _reloadedTrack!.before.contains(before);
+
+  /// Whether [id] was the entry of the song that goes on in a reloaded queue.
+  bool wasReloaded(String id) => _reloadedTrack?.before.contains(id) ?? false;
+
   /// Whether the queue can look empty although it isn't: while one is replaced, or the saved one not yet restored at
   /// startup, the player can already be reading its new songs.
   bool get settling =>
@@ -296,6 +306,8 @@ class QueueService {
         .map((e) => e.tag as FinampQueueItem)
         .toList();
     _latestShuffleIndices = _audioHandler.sequenceState.shuffleIndices;
+
+    final previousTrackId = _currentTrack?.id;
 
     _queuePreviousTracks.clear();
     _queueNextUp.clear();
@@ -428,7 +440,8 @@ class QueueService {
     _audioHandler.queueTitle.add("Finamp");
 
     if (_savedQueueState == SavedQueueState.saving) {
-      _saveCurrentQueue(withPosition: false);
+      // Without the position a paused song would start over once the queue is restored.
+      _saveCurrentQueue(withPosition: _currentTrack != null && _currentTrack!.id == previousTrackId);
       _queueServiceLogger.finest("Saved new rebuilt queue");
       _saveUpdateImmediate = false;
       _saveUpdateCycleCount = 0;
@@ -1341,6 +1354,10 @@ class QueueService {
         };
       }
 
+      final (playing, goesOn) = (_currentTrack, newItems[initialIndex]);
+      _reloadedTrack = isReload && playing != null && playing.baseItemId == goesOn.baseItemId
+          ? (id: goesOn.id, before: {playing.id, if (_reloadedTrack?.id == playing.id) ..._reloadedTrack!.before})
+          : null;
       _replacing++;
       emptied = true;
       _queue.clear(); // empty queue

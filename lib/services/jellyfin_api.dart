@@ -327,6 +327,15 @@ abstract class JellyfinApi extends ChopperService {
   @POST(path: "/Sessions/Playing/Stopped")
   Future<dynamic> playbackStatusStopped(@Body() PlaybackProgressInfo playbackProgressInfo);
 
+  /// Counts a play of [itemId] and sets when it was last played to [datePlayed], also if that's earlier than it was.
+  @FactoryConverter(request: JsonConverter.requestFactory, response: IsolateJson.responseFactory<dynamic, dynamic>)
+  @POST(path: "/UserPlayedItems/{itemId}", optionalBody: true)
+  Future<dynamic> markPlayed({
+    @Path() required BaseItemId itemId,
+    @Query() required String userId,
+    @Query() required String datePlayed,
+  });
+
   @FactoryConverter(request: JsonConverter.requestFactory, response: IsolateJson.responseFactory<dynamic, dynamic>)
   @GET(path: "/Playlists/{playlistId}/Items")
   Future<dynamic> getPlaylistItems({

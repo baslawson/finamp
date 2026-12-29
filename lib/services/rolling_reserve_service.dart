@@ -24,6 +24,17 @@ import 'package:uuid/uuid.dart';
 class RollingReserveService {
   static bool enabled = false, includeDj = false, wifiOnly = true;
   static int count = 3;
+
+  /// How many upcoming songs can be kept ready: ten are about 40 minutes without a signal.
+  static const counts = [1, 2, 3, 5, 10];
+
+  /// DJ announcements are only prepared for the first few songs: a voice provider may charge for each, and the queue
+  /// can still change.
+  static const _djSongs = 3;
+
+  /// The nearest of [counts] that's no more than [value].
+  @visibleForTesting
+  static int allowed(int value) => counts.lastWhere((count) => count <= value, orElse: () => counts.first);
   static final status = ValueNotifier<(int music, int voices, bool busy)>((0, 0, false));
   static QueueReserveCache? _cache;
   static Future<QueueReserveCache>? _opening;
@@ -66,7 +77,11 @@ class RollingReserveService {
 
   static Future<QueueReserveCache> get cache async => _cache ??= await (_opening ??= (() async {
     final root = await getApplicationSupportDirectory();
-    return QueueReserveCache(Directory('${root.path}/queue-reserve'));
+    // Room for all of them and the current one, at their largest.
+    return QueueReserveCache(
+      Directory('${root.path}/queue-reserve'),
+      maxTotalBytes: (counts.last + 1) * QueueReserveCache.largestFile,
+    );
   })());
 
   static Future<void> initialize() => _initializing ??= _initialize();
@@ -82,7 +97,7 @@ class RollingReserveService {
     enabled = on ?? false;
     includeDj = voices ?? false;
     wifiOnly = wifi ?? true;
-    count = (songs ?? 3).clamp(1, 3);
+    count = allowed(songs ?? 3);
   })();
   static Future<void> _initialize() async {
     if (_started) return;
@@ -101,7 +116,7 @@ class RollingReserveService {
     enabled = on ?? enabled;
     includeDj = voices ?? includeDj;
     wifiOnly = wifi ?? wifiOnly;
-    count = (songs ?? count).clamp(1, 3);
+    count = allowed(songs ?? count);
     _generation++;
     _retryAfter.clear();
     _cleanedDisabled = false;
@@ -192,6 +207,26 @@ class RollingReserveService {
   @visibleForTesting
   static Future<void> fill() => _fill();
 
+  /// The current song and the first [count] different ones after it.
+  @visibleForTesting
+  static List<FinampQueueItem> songsToKeep(FinampQueueInfo queue) {
+    final items = <FinampQueueItem>[];
+    final seen = <String>{};
+    for (final item in [if (queue.currentTrack != null) queue.currentTrack!, ...queue.nextUp, ...queue.queue]) {
+      if (seen.add(item.baseItemId.raw)) items.add(item);
+      if (items.length >= count + 1) break;
+    }
+    return items;
+  }
+
+  /// Whether [item], to be kept with the queue as it was [before], still is with the one [now]. One that has started
+  /// meanwhile is streaming already: getting it here too would take up more of the same connection.
+  @visibleForTesting
+  static bool stillToKeep(FinampQueueItem item, {required FinampQueueInfo before, required FinampQueueInfo now}) =>
+      now.currentTrack?.id == item.id
+      ? before.currentTrack?.id == item.id
+      : songsToKeep(now).any((other) => other.id == item.id);
+
   static Future<void> _fill() async {
     final store = await cache;
     final scope = RadioPreferencesStore.scope, generation = _generation;
@@ -223,12 +258,7 @@ class RollingReserveService {
       status.value = (0, 0, false);
       return;
     }
-    final items = <FinampQueueItem>[];
-    final seen = <String>{};
-    for (final item in [if (queue.currentTrack != null) queue.currentTrack!, ...queue.nextUp, ...queue.queue]) {
-      if (seen.add(item.baseItemId.raw)) items.add(item);
-      if (items.length >= count + 1) break;
-    }
+    final items = songsToKeep(queue);
     final profile = DjVoiceService.effectiveProfile;
     final signature = includeDj
         ? voiceSignature(profile, await AiService.getSpeechSettings(), studio: await DjVoiceStudioSettings.load())
@@ -247,10 +277,7 @@ class RollingReserveService {
             : network.any((v) => v != ConnectivityResult.none));
     bool wanted(FinampQueueItem item) {
       if (!enabled || generation != _generation || scope != RadioPreferencesStore.scope) return false;
-      final latest = GetIt.instance<QueueService>().getQueue();
-      return latest.currentTrack?.id == item.id ||
-          latest.nextUp.any((v) => v.id == item.id) ||
-          latest.queue.any((v) => v.id == item.id);
+      return stillToKeep(item, before: queue, now: GetIt.instance<QueueService>().getQueue());
     }
 
     bool mayPrepare(FinampQueueItem item) => wanted(item) && !FinampSettingsHelper.finampSettings.isOffline;
@@ -280,11 +307,14 @@ class RollingReserveService {
         } else {
           _retryAfter[name] = DateTime.now().add(const Duration(seconds: 30));
         }
+        // The queue changed meanwhile: other songs may come first now.
+        if (_again) return;
       }
       status.value = (musicReady, voiceReady, canDownload);
     }
+    final announced = {for (final item in items.take(_djSongs + 1)) item.id};
     for (final item in priority) {
-      if (includeDj && profile.settings.mode != DjVoiceMode.off && wanted(item)) {
+      if (includeDj && announced.contains(item.id) && profile.settings.mode != DjVoiceMode.off && wanted(item)) {
         final voiceKey = key(scope, '${item.baseItemId.raw}:$signature');
         final file = File('${store.root.path}/$voiceKey.voice.wav');
         final text = File('${store.root.path}/$voiceKey.voice.txt');

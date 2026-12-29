@@ -9,7 +9,12 @@ import 'package:uuid/uuid.dart';
 /// requests it, so a queue created before its download finishes still benefits.
 /// Uncached sources redirect to the existing streaming URL, including HLS.
 class QueueReserveCache {
-  QueueReserveCache(this.root, {this.maxFileBytes = 128 * 1024 * 1024, this.maxTotalBytes = 512 * 1024 * 1024});
+  QueueReserveCache(this.root, {this.maxFileBytes = largestFile, this.maxTotalBytes = 4 * largestFile});
+  static const largestFile = 128 * 1024 * 1024;
+
+  /// A song that keeps coming in may take this long: on a weak connection, starting over uses up more data than
+  /// letting it finish. It's stopped as soon as it's no longer wanted.
+  static const _longest = Duration(minutes: 10);
   final Directory root;
   final int maxFileBytes;
   final int maxTotalBytes;
@@ -194,7 +199,7 @@ class QueueReserveCache {
       final elapsed = Stopwatch()..start();
       await for (final block in response.timeout(const Duration(seconds: 20))) {
         bytes += block.length;
-        if (!wanted() || bytes > maxFileBytes || bytes > budget || elapsed.elapsed > const Duration(minutes: 2)) {
+        if (!wanted() || bytes > maxFileBytes || bytes > budget || elapsed.elapsed > _longest) {
           return false;
         }
         sink.add(block);
@@ -277,7 +282,7 @@ class QueueReserveCache {
           await for (final block in input.timeout(const Duration(seconds: 20))) {
             total += block.length;
             bytes += block.length;
-            if (!wanted() || total > maxFileBytes || total > budget || elapsed.elapsed > const Duration(minutes: 2)) {
+            if (!wanted() || total > maxFileBytes || total > budget || elapsed.elapsed > _longest) {
               throw const FormatException('Reserve limit');
             }
             sink.add(block);

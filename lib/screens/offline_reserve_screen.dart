@@ -39,7 +39,7 @@ class _OfflineReserveScreenState extends State<OfflineReserveScreen> with SavesS
                     trailing: DropdownButton<int>(
                       value: RollingReserveService.count,
                       items: [
-                        for (final n in [1, 2, 3]) DropdownMenuItem(value: n, child: Text('$n')),
+                        for (final n in RollingReserveService.counts) DropdownMenuItem(value: n, child: Text('$n')),
                       ],
                       onChanged: saving ? null : (v) => save(() => RollingReserveService.configure(songs: v)),
                     ),

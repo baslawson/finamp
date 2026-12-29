@@ -113,12 +113,55 @@ class DownloadsService {
     return since.isNegative || since >= fullPlaylistCheckInterval;
   }
 
-  /// Decides how much the automatic resync about to run checks. If the last full check can't be read, it checks all.
-  /// When this resync's own work is already queued, [syncsWaitingBefore] says whether other sync work was queued before
-  /// it, and [userSyncsBefore] how many syncs the user had started by then.
-  Future<void> _planAutomaticResync({bool? syncsWaitingBefore, int? userSyncsBefore}) async {
-    userSyncsBefore ??= _userSyncsStarted;
+  /// An automatic resync was due but Jellyfin couldn't be reached properly, so it's left for the next opportunity.
+  bool _resyncPostponed = false;
+
+  /// Whether to leave an automatic resync for later because Jellyfin's version couldn't be read ([serverVersion] null):
+  /// there's no connection, or one so weak that checking every playlist takes many minutes. Not for ever, though: after
+  /// a week without one ([last], null for never) it goes ahead.
+  @visibleForTesting
+  static bool postponeResync({required String? serverVersion, required DateTime? last, required DateTime now}) {
+    if (serverVersion != null || last == null) return false;
+    final since = now.difference(last);
+    return !since.isNegative && since < fullPlaylistCheckInterval;
+  }
+
+  /// Queues an automatic resync if one is due and Jellyfin can be reached, and notes it as run.
+  Future<void> _queueAutomaticResync() async {
+    _resyncPostponed = false;
+    if (!await automaticResyncDue()) return;
     final serverVersion = await _jellyfinVersion();
+    final now = DateTime.now(), prefs = SharedPreferencesAsync();
+    try {
+      final last = await prefs.getInt(_lastAutomaticResyncKey);
+      if (postponeResync(
+        serverVersion: serverVersion,
+        last: last == null ? null : DateTime.fromMillisecondsSinceEpoch(last),
+        now: now,
+      )) {
+        _resyncPostponed = true;
+        _downloadsLogger.info("Leaving the automatic resync for later: Jellyfin can't be reached properly.");
+        return;
+      }
+    } catch (e) {
+      _downloadsLogger.warning("Couldn't check when downloads were last resynced: $e");
+    }
+    await _planAutomaticResync(serverVersion);
+    _isar.writeTxnSync(() {
+      syncBuffer.addAll([_anchor.isarId], [], null);
+    });
+    // Only once it's queued, so closing the app before that can't lose it. The queue itself is kept.
+    try {
+      await prefs.setInt(_lastAutomaticResyncKey, now.millisecondsSinceEpoch);
+    } catch (e) {
+      _downloadsLogger.warning("Couldn't note the automatic resync: $e");
+    }
+  }
+
+  /// Decides how much the automatic resync about to be queued checks, with Jellyfin on [serverVersion]. If the last
+  /// full check can't be read, it checks all.
+  Future<void> _planAutomaticResync(String? serverVersion) async {
+    final userSyncsBefore = _userSyncsStarted;
     var plan = (full: true, trusted: false, verify: false);
     try {
       final now = DateTime.now(), prefs = SharedPreferencesAsync();
@@ -137,8 +180,7 @@ class DownloadsService {
       fullCheck: plan.full,
       etagTrusted: plan.trusted,
       syncsWaiting:
-          syncBuffer.isRunning ||
-          (syncsWaitingBefore ?? _isar.isarTaskDatas.filter().typeEqualTo(IsarTaskDataType.syncNode).countSync() > 0),
+          syncBuffer.isRunning || _isar.isarTaskDatas.filter().typeEqualTo(IsarTaskDataType.syncNode).countSync() > 0,
       userSyncStarted: _userSyncsStarted != userSyncsBefore,
     );
   }
@@ -243,14 +285,13 @@ class DownloadsService {
     required bool userSyncStarted,
   }) => !fullCheck && etagTrusted && !syncsWaiting && !userSyncStarted;
 
-  /// Whether an automatic resync (at startup, or back after hours away) should run now; if so, it's noted as run.
+  /// Whether an automatic resync (at startup, or back after hours away) should run now.
   static Future<bool> automaticResyncDue() async {
     if (!FinampSettingsHelper.finampSettings.resyncOnStartup) return false;
     final now = DateTime.now(), prefs = SharedPreferencesAsync();
     try {
       final last = await prefs.getInt(_lastAutomaticResyncKey);
-      if (!resyncDue(last == null ? null : DateTime.fromMillisecondsSinceEpoch(last), now)) return false;
-      await prefs.setInt(_lastAutomaticResyncKey, now.millisecondsSinceEpoch);
+      return resyncDue(last == null ? null : DateTime.fromMillisecondsSinceEpoch(last), now);
     } catch (e) {
       Logger("downloadsService").warning("Couldn't check when downloads were last resynced: $e");
     }
@@ -490,12 +531,7 @@ class DownloadsService {
         final away = _appPauseTime == null ? Duration.zero : DateTime.now().difference(_appPauseTime!);
         _appPauseTime = null;
         unawaited(() async {
-          if (away.inHours > 5 && await automaticResyncDue()) {
-            await _planAutomaticResync();
-            _isar.writeTxnSync(() {
-              syncBuffer.addAll([_anchor.isarId], [], null);
-            });
-          }
+          if (away.inHours > 5) await _queueAutomaticResync();
           restartDownloads();
         }());
       },
@@ -561,27 +597,14 @@ class DownloadsService {
   /// Begin processing stored downloads/deletes.  This should only be called
   /// after background_downloader is fully set up.
   Future<void> startQueues() async {
-    // Queued right after it's noted as run, so closing the app now can't lose it: the queue is kept.
-    final resyncDue = await automaticResyncDue();
-    bool? syncsWaitingBefore;
-    final userSyncsBefore = _userSyncsStarted;
-    if (resyncDue) {
-      syncsWaitingBefore = _isar.isarTaskDatas.filter().typeEqualTo(IsarTaskDataType.syncNode).countSync() > 0;
-      _isar.writeTxnSync(() {
-        syncBuffer.addAll([_anchor.isarId], [], null);
-      });
-    }
-
     await downloadTaskQueue.initializeQueue();
 
     // Wait a few seconds to not slow initial library load
     _finampUserHelper.runUserHook(() async {
       await Future<void>.delayed(const Duration(seconds: 10));
       try {
-        // Planned here rather than before the app opens: planning asks the server for Jellyfin's version.
-        if (syncsWaitingBefore != null) {
-          await _planAutomaticResync(syncsWaitingBefore: syncsWaitingBefore, userSyncsBefore: userSyncsBefore);
-        }
+        // Here rather than before the app opens: it asks the server for Jellyfin's version.
+        await _queueAutomaticResync();
         await syncBuffer.executeSyncs();
         await deleteBuffer.executeDeletes();
         await downloadTaskQueue.executeDownloads();
@@ -600,6 +623,7 @@ class DownloadsService {
           try {
             resetConnectionErrors();
             _downloadsLogger.info("Attempting to restart queues.");
+            if (_resyncPostponed) await _queueAutomaticResync();
             await syncBuffer.executeSyncs();
             await deleteBuffer.executeDeletes();
             await downloadTaskQueue.executeDownloads();

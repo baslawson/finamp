@@ -562,6 +562,31 @@ final class _$JellyfinApi extends JellyfinApi {
   }
 
   @override
+  Future<dynamic> markPlayed({
+    required BaseItemId itemId,
+    required String userId,
+    required String datePlayed,
+  }) async {
+    final Uri $url = Uri.parse('/UserPlayedItems/${itemId}');
+    final Map<String, dynamic> $params = <String, dynamic>{
+      'userId': userId,
+      'datePlayed': datePlayed,
+    };
+    final Request $request = Request(
+      'POST',
+      $url,
+      client.baseUrl,
+      parameters: $params,
+    );
+    final Response $response = await client.send<dynamic, dynamic>(
+      $request,
+      requestConverter: JsonConverter.requestFactory,
+      responseConverter: IsolateJson.responseFactory,
+    );
+    return $response.bodyOrThrow;
+  }
+
+  @override
   Future<dynamic> getPlaylistItems({
     required BaseItemId playlistId,
     required String userId,

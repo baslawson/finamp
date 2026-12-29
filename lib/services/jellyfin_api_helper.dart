@@ -845,6 +845,16 @@ class JellyfinApiHelper {
     }
   }
 
+  /// Counts a play of [itemId] at [date], for one the server didn't hear about at the time.
+  Future<void> markPlayed(BaseItemId itemId, DateTime date) async {
+    assert(_verifyCallable());
+    await jellyfinApi.markPlayed(
+      itemId: itemId,
+      userId: _finampUserHelper.currentUser!.id,
+      datePlayed: date.toUtc().toIso8601String(),
+    );
+  }
+
   /// Gets an item from a user's library.
   Future<BaseItemDto> getItemById(BaseItemId itemId) async {
     assert(_verifyCallable());

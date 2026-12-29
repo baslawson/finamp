@@ -5,6 +5,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:finamp/services/listening_log_service.dart';
 import 'package:finamp/services/listening_preferences.dart';
 import 'package:finamp/services/discord_rpc.dart';
+import 'package:finamp/services/missed_plays_service.dart';
 import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/playon_service.dart';
 import 'package:finamp/services/queue_service.dart';
@@ -19,8 +20,29 @@ import '../models/finamp_models.dart';
 import '../models/jellyfin_models.dart' as jellyfin_models;
 import 'package:finamp/services/played_recently.dart';
 import 'finamp_settings_helper.dart';
+import 'finamp_user_helper.dart';
 import 'jellyfin_api_helper.dart';
 import 'offline_listen_helper.dart';
+
+/// One listen to a track, for the server's play count. Jellyfin counts a play when it's told that the track started, so
+/// if that never arrives the play has to be sent afterwards.
+class _Play {
+  _Play(this.item);
+
+  final FinampQueueItem item;
+  final started = DateTime.now();
+  final user = GetIt.instance<FinampUserHelper>().currentUser?.id;
+
+  /// Telling the server that it started: true once that arrived, false if it certainly didn't, null if that's not
+  /// clear. No future as long as that hasn't been tried; it can take minutes on a bad connection.
+  Future<bool?>? told;
+
+  /// Whether the server has it.
+  bool counted = false;
+
+  /// Whether it has been kept to send afterwards.
+  bool kept = false;
+}
 
 /// A track queueing service for Finamp.
 class PlaybackHistoryService {
@@ -48,8 +70,9 @@ class PlaybackHistoryService {
   bool _heardRecorded = false;
   Timer? _heardTimer;
 
-  FinampQueueItem?
-  _lastReportedTrackStarted; // used to check if playback has already reported as "started" at some point for the current track
+  _Play? _play; // the current listen to [_currentTrack]
+  Timer? _missedTimer;
+
   FinampQueueItem? _lastReportedTrackStopped; // used to prevent reporting a track as stopped multiple times
 
   final _historyStream = BehaviorSubject<List<FinampHistoryItem>>.seeded(List.empty(growable: true));
@@ -71,6 +94,7 @@ class PlaybackHistoryService {
       if (reportsSettingsChange(wasOffline: wasOffline, isOffline: isOffline, before: reported, after: now)) {
         _updatePlaybackInfo();
       }
+      if (wasOffline && !isOffline) unawaited(MissedPlaysService.send(now: true));
       wasOffline = isOffline;
       reported = now;
     });
@@ -148,17 +172,19 @@ class PlaybackHistoryService {
         // The previous track's, before the next one starts counting.
         final heard = _heardInAll;
         if (currentItem.id != prevItem?.id) {
+          final reloaded = _queueService.isReloadOf(prevItem?.id, currentItem.id);
           updateCurrentTrack(
             currentItem,
             // add to playback history if playback was stopped before
             forceNewTrack: currentState.playing != prevState?.playing,
+            sameListen: reloaded,
           );
           if (currentState.queueIndex != prevState?.queueIndex || currentState.position != prevState?.position) {
             _playbackHistoryServiceLogger.fine(
               "Handling track change event from ${prevItem?.item.title} to ${currentItem.item.title}",
             );
             //TODO handle reporting track changes based on history changes, as that is more reliable
-            onTrackChanged(currentItem, currentState, prevItem, prevState, heard: heard);
+            onTrackChanged(currentItem, currentState, prevItem, prevState, heard: heard, reloaded: reloaded);
           }
         }
         // handle events that don't change the current track (e.g. loop, pause, seek, etc.)
@@ -200,8 +226,8 @@ class PlaybackHistoryService {
               isSeekEvent = false; // don't report seek event
             } else {
               // rewinding
-              updateCurrentTrack(currentItem, forceNewTrack: true); // add to playback history
-              _heardBeforeRewind = heard; // still one listen as far as the server is concerned
+              // add to playback history, though it's still one listen as far as the server is concerned
+              updateCurrentTrack(currentItem, forceNewTrack: true, sameListen: true);
               // don't return, report seek event
               isSeekEvent = true;
             }
@@ -372,9 +398,12 @@ class PlaybackHistoryService {
   /// Whether [heard] of a song lasting [total] is a listen to keep while offline, rather than a skip: as much as the
   /// listening log asks, or half of a very short one.
   @visibleForTesting
-  static bool countsOffline(Duration heard, Duration? total) =>
-      heard >= ListeningLogService.minimumListen ||
-      (total != null && total < ListeningLogService.minimumListen * 2 && PlayedRecently.heard(heard, total));
+  static bool countsOffline(Duration heard, Duration? total) => heard >= _neededOffline(total);
+
+  static Duration _neededOffline(Duration? total) =>
+      total != null && total > Duration.zero && total < ListeningLogService.minimumListen * 2
+      ? total ~/ 2
+      : ListeningLogService.minimumListen;
 
   Future<void> _logOfflineListen(MediaItem item, Duration heard, [DateTime? stoppedAt]) async {
     if (countsOffline(heard, item.duration)) await _offlineListenLogHelper.logOfflineListen(item, stoppedAt);
@@ -420,6 +449,7 @@ class PlaybackHistoryService {
   /// Notes the current track as heard (so it can be left out of new queues for a day) as soon as half of it has
   /// played, not once another starts: a new list started meanwhile, or closing the app, would miss it.
   void _scheduleHeard() {
+    _scheduleMissed();
     _heardTimer?.cancel();
     final track = _currentTrack;
     final since = _playingSince;
@@ -437,7 +467,73 @@ class PlaybackHistoryService {
     _heardTimer = Timer(wait + const Duration(milliseconds: 50), _scheduleHeard);
   }
 
-  void updateCurrentTrack(FinampQueueItem? currentTrack, {bool forceNewTrack = false}) {
+  /// Keeps the current listen to send afterwards if the server doesn't have it, as soon as enough was heard: later the
+  /// app may be closed.
+  void _scheduleMissed() {
+    _missedTimer?.cancel();
+    final play = _play;
+    if (play == null || play.counted || play.kept) return;
+    final left = _neededOffline(play.item.item.duration) - _heardInAll;
+    if (left <= Duration.zero) {
+      play.kept = true;
+      if (play.user case final user?) {
+        unawaited(
+          MissedPlaysService.add(
+            MissedPlay(
+              user: user,
+              item: play.item.baseItem.id.raw,
+              name: play.item.item.title,
+              started: play.started,
+              unsure: play.told != null,
+            ),
+            told: play.told,
+          ),
+        );
+      }
+    } else if (_playingSince != null) {
+      final wait = Duration(microseconds: (left.inMicroseconds / _speed).round());
+      _missedTimer = Timer(wait + const Duration(milliseconds: 50), _scheduleMissed);
+    }
+  }
+
+  /// How long to wait for an answer about the previous track before the next one is reported.
+  @visibleForTesting
+  static Duration stopWithin = const Duration(minutes: 1);
+
+  /// Tells the server that [play] has started, once [before] is done.
+  Future<void> _reportStart(
+    _Play? play,
+    jellyfin_models.PlaybackProgressInfo info, {
+    Future<void> Function()? before,
+  }) async {
+    Future<void> previous() async => await before?.call().timeout(stopWithin, onTimeout: () {});
+    if (play != null && (play.told != null || play.kept)) {
+      // A second start would count it twice.
+      await previous();
+      await _jellyfinApiHelper.updatePlaybackProgress(info);
+      unawaited(MissedPlaysService.send());
+      return;
+    }
+    // Noted before anything is awaited, so nothing else reports it meanwhile.
+    final told = Completer<bool?>();
+    play?.told = told.future;
+    try {
+      await previous();
+      MissedPlaysService.starting(info.itemId);
+      await _jellyfinApiHelper.reportPlaybackStart(info);
+      play?.counted = true;
+      told.complete(true);
+      unawaited(MissedPlaysService.send());
+    } catch (e) {
+      final neverArrived = MissedPlaysService.neverArrived(e);
+      if (neverArrived) MissedPlaysService.notStarted(info.itemId);
+      told.complete(neverArrived ? false : null);
+      rethrow;
+    }
+  }
+
+  /// [sameListen] is for going back to the start of the track, and for the same track in a reloaded queue.
+  void updateCurrentTrack(FinampQueueItem? currentTrack, {bool forceNewTrack = false, bool sameListen = false}) {
     if (currentTrack == null ||
         !forceNewTrack &&
             (currentTrack == _currentTrack?.item ||
@@ -447,6 +543,9 @@ class PlaybackHistoryService {
       // current track hasn't changed
       return;
     }
+
+    // The last chance to keep the previous listen.
+    if (!sameListen) _scheduleMissed();
 
     int previousTrackTotalPlayTimeInMilliseconds = 0;
     // if there is a **previous** track
@@ -469,8 +568,9 @@ class PlaybackHistoryService {
 
     // if there is a **current** track
     _currentTrack = FinampHistoryItem(item: currentTrack, startTime: DateTime.now());
+    _heardBeforeRewind = sameListen ? _heardInAll : Duration.zero;
+    if (!sameListen || _play == null) _play = _Play(currentTrack);
     _listened = Duration.zero;
-    _heardBeforeRewind = Duration.zero;
     _playingSince = _audible ? DateTime.now() : null;
     _heardRecorded = false;
     _scheduleHeard();
@@ -494,6 +594,7 @@ class PlaybackHistoryService {
     FinampQueueItem? previousItem,
     PlaybackState? previousState, {
     required Duration heard,
+    bool reloaded = false,
   }) async {
     final shouldReportPreviousTrack =
         previousItem != null &&
@@ -502,7 +603,8 @@ class PlaybackHistoryService {
         (previousState.playing || previousState.updatePosition != Duration.zero);
 
     if (FinampSettingsHelper.finampSettings.isOffline) {
-      if (shouldReportPreviousTrack) {
+      // In a reloaded queue it goes on, and is logged once it's over.
+      if (shouldReportPreviousTrack && !reloaded) {
         await _logOfflineListen(previousItem.item, heard);
       }
       return;
@@ -525,7 +627,8 @@ class PlaybackHistoryService {
     );
 
     //!!! always submit a "start" **AFTER** a "stop" to that Jellyfin knows there's still something playing
-    if (previousTrackPlaybackData != null) {
+    Future<void> stopPrevious() async {
+      if (previousTrackPlaybackData == null) return;
       _playbackHistoryServiceLogger.info(
         "Stopping playback progress for ${previousItem?.item.title} at ${(previousTrackPlaybackData.positionTicks ?? 0) ~/ 10000} ms",
       );
@@ -543,19 +646,27 @@ class PlaybackHistoryService {
         }
       }
     }
+
     if (newTrackplaybackData != null) {
-      _playbackHistoryServiceLogger.info(
-        "Starting playback progress for ${currentItem.item.title} at ${(newTrackplaybackData.positionTicks ?? 0) ~/ 10000} ms",
-      );
       try {
-        _resetPeriodicUpdates(); // delay next periodic update to avoid race conditions with old data
         //!!! allow reporting the same track here to ensure loop one reports correctly
-        _lastReportedTrackStarted = _currentTrack?.item;
-        await _jellyfinApiHelper.reportPlaybackStart(newTrackplaybackData);
+        await _reportStart(
+          _currentTrack?.item.id == currentItem.id ? _play : null,
+          newTrackplaybackData,
+          before: () async {
+            await stopPrevious();
+            _playbackHistoryServiceLogger.info(
+              "Starting playback progress for ${currentItem.item.title} at ${(newTrackplaybackData.positionTicks ?? 0) ~/ 10000} ms",
+            );
+            _resetPeriodicUpdates(); // delay next periodic update to avoid race conditions with old data
+          },
+        );
       } catch (e) {
         _playbackHistoryServiceLogger.warning(e);
         // don't log start event to offline listen log helper, as only stop events are logged
       }
+    } else {
+      await stopPrevious();
     }
     await DiscordRpc.updateRPC();
   }
@@ -622,19 +733,21 @@ class PlaybackHistoryService {
       final playbackStopTime = DateTime.now();
       // Another track can have started by the time the server answers.
       final heard = _heardInAll, stopped = _currentTrack?.item;
+      // In a queue that's being reloaded it goes on, and is logged once it's over.
+      final goesOn = stopped != null && _queueService.wasReloaded(stopped.id);
       try {
         _resetPeriodicUpdates(); // delay next periodic update to avoid race conditions with old data
         if (_lastReportedTrackStopped?.id != stopped?.id) {
           _lastReportedTrackStopped = stopped;
           if (FinampSettingsHelper.finampSettings.isOffline) {
-            await _logOfflineListen(stopped!.item, heard);
+            if (!goesOn) await _logOfflineListen(stopped!.item, heard);
           } else {
             await _jellyfinApiHelper.stopPlaybackProgress(playbackInfo);
           }
         }
       } catch (e) {
         _playbackHistoryServiceLogger.warning(e);
-        if (stopped != null) await _logOfflineListen(stopped.item, heard, playbackStopTime);
+        if (stopped != null && !goesOn) await _logOfflineListen(stopped.item, heard, playbackStopTime);
       }
       await DiscordRpc.updateRPC();
     }
@@ -648,12 +761,12 @@ class PlaybackHistoryService {
     if (playbackInfo != null) {
       try {
         _resetPeriodicUpdates(); // delay next periodic update to avoid race conditions with old data
-        if (_lastReportedTrackStarted?.id != _currentTrack?.item.id) {
-          // _playbackStartNotYetReported = false;
-          _lastReportedTrackStarted = _currentTrack?.item;
-          await _jellyfinApiHelper.reportPlaybackStart(playbackInfo);
+        final play = _play;
+        if (play != null) {
+          await _reportStart(play, playbackInfo);
         } else {
           await _jellyfinApiHelper.updatePlaybackProgress(playbackInfo);
+          unawaited(MissedPlaysService.send());
         }
       } catch (e) {
         _playbackHistoryServiceLogger.warning(e);

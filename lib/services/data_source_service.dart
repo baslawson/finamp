@@ -2,6 +2,7 @@ import 'dart:core';
 
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/l10n/app_localizations.dart';
+import 'package:finamp/services/downloads_service.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:flutter/material.dart';
@@ -73,6 +74,14 @@ class DataSourceService {
         case SourceChangeType.toLocalUrl:
         case SourceChangeType.toRemoteUrl:
         case SourceChangeType.toOffline:
+          // Only downloaded songs are left offline: with none in the queue, reloading it would empty it. The queue
+          // itself doesn't know about the ones downloaded since it was made.
+          final downloads = GetIt.instance<DownloadsService>();
+          if (event == SourceChangeType.toOffline &&
+              !queueInfo.fullQueue.any((item) => downloads.getTrackDownload(id: item.baseItemId) != null)) {
+            _dataSourceServiceLogger.info("Keeping the queue as it is offline: none of its songs are downloaded");
+            break;
+          }
           if (queueInfo.undownloadedTracks > 0) {
             if (FinampSettingsHelper.finampSettings.autoReloadQueue) {
               await queueService.reloadQueue();

@@ -1,13 +1,33 @@
 import 'dart:math';
 
 import 'package:finamp/models/jellyfin_models.dart';
+import 'package:finamp/services/music_screen_provider.dart';
 import 'package:finamp/services/shuffle_randomness.dart';
 import 'package:finamp/services/radio_tuning.dart';
 import 'package:finamp/services/running_service.dart';
 import 'package:finamp/services/right_now_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+/// Counts how often its name to sort by is worked out, which is slow for songs.
+class _Counted extends BaseItemDto {
+  _Counted(String name) : super(id: BaseItemId(name), name: name, type: 'Audio');
+  static int asked = 0;
+  @override
+  String? get nameForSorting {
+    asked++;
+    return super.nameForSorting;
+  }
+}
+
 void main() {
+  test("sorting works out each song's name once", () {
+    List<BaseItemDto> songs() => [for (var i = 0; i < 100; i++) _Counted('Song ${(i * 37) % 100 + 100}')];
+    final expected = [for (var i = 100; i < 200; i++) 'Song $i'];
+    _Counted.asked = 0;
+    expect([for (final song in sortItems(songs(), SortBy.sortName, SortOrder.ascending)) song.name], expected);
+    expect([for (final song in ShuffleRandomness.libraryOrder(songs())) song.name], expected);
+    expect(_Counted.asked, 200);
+  });
   test('failed media preparation remaps shuffle indices and retains the selected song', () {
     final result = ShuffleRandomness.retainPlayableIndices([4, 1, 3, 0, 2], [0, 1, 3, 4], initialIndex: 4);
     expect(result.indices, [3, 1, 2, 0]);

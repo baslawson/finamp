@@ -1,4 +1,4 @@
-# Finamp+ status (started 2026-11-09, last updated 2026-12-29)
+# Finamp+ status (started 2026-11-09, last updated 2026-12-30)
 
 Working notes for this fork. This repository is public: no server addresses, account IDs, keys or log contents here.
 
@@ -13,7 +13,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 - **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.105). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,659 tests on 2026-12-29). The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,724 tests on 2026-12-30). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -39,13 +39,29 @@ Not done yet:
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
 
+## 1.6.106: plays without a signal, and small fixes (2026-12-30, not released)
+
+1. **Plays Jellyfin didn't hear about are sent later** (`missed_plays_service.dart`, `_Play` in `playback_history_service.dart`). Jellyfin 12.4 counts a play when it's told a song *started*, so only a start that never arrived loses one; a failed stop report doesn't. That happens without a signal and in offline mode.
+   - A play is kept after 30 s heard (half of a song shorter than a minute), in `missed_plays.jsonl`, so closing the app doesn't lose it. It's sent as soon as Jellyfin answers something again, or by itself after 1, 2, 4… up to 16 minutes, with `POST /UserPlayedItems/{id}` and the time it started. That endpoint adds 1 to the play count and sets the date it's given, also an older one, so the later of the two dates is sent.
+   - Never twice: if a start may have arrived (its answer got lost), the song's last-played date on the server decides, and if the answer to a sent play got lost, its play count does. In doubt it isn't sent. A report or play still on its way (a request can hang for minutes) isn't sent another way until that has ended. A song in a reloaded queue, as on going offline, is still the same listen (`QueueService.isReloadOf`); before, reloading the queue also counted it twice while online.
+   - Offline listens stored by earlier versions aren't sent: 1.6.103 and older kept barely heard ones too.
+   - Left out of the settings backup, like the ListenBrainz and Last.fm queue: two phones would send them twice.
+2. **Android 17: play buttons on headsets, the notification and Android Auto stopped working** once Android had put the playback service away and started it again. `audio_service` is now at finamp-app's `cb680333` (ryanheise/audio_service PR 1177).
+3. **Up to 10 upcoming songs kept ready** (Settings > Keep upcoming songs ready: 1, 2, 3, 5 or 10; still 3 unless changed). Room for 11 files of 128 MB. DJ announcements are still prepared for the first 3 only, as a voice provider may charge for them. A song may take 10 minutes to come in instead of 2: on a weak connection it was stopped and started over. If the queue changes, it goes on with the songs that come next now, and it stops getting a song that has started streaming.
+4. **The automatic resync waits for a usable connection.** If Jellyfin's version can't be read within 5 seconds, the resync is left for the next time the app opens or goes online, and isn't noted as run. After a week without one it runs anyway.
+5. **Four fixes that upstream made too:** letter jumps in the song list with Jellyfin 12 (`nameForSorting` follows its CleanName), other artists' songs on an artist's page offline, a paused song starting over after a change to the queue and a restart, and a queue without any downloaded song emptied by going offline. `sortItems` and `libraryOrder` work out each song's sort name once: that name is slow to make, and 20,000 songs took seconds.
+
+Reviews: Codex and an independent agent found 12 separate problems in the first round (a play counted twice after a queue reload or by a request that hung, plays lost when the app closed or a proxy answered 404, slow name sorting, among others). All were fixed, and the recheck found no serious one left. The eight small, rare cases it did find are fixed and tested, but those last fixes had no review of their own.
+
+To check on a phone: headset and notification buttons on Android 17 after a long pause, and a play made in airplane mode turning up in Jellyfin.
+
 ## 1.6.105: Settings and the side menu in groups (2026-12-29)
 
 - **Settings holds settings, the side menu holds features**, each in groups with headings. What's in them is listed in `settings_places.dart` and `side_menu_places.dart`; the screens draw those lists. Saved settings didn't change, only the places.
 - **A search at the top of Settings** finds an option by name, and the features in the side menu too (`searchPlaces` in `app_places.dart`). A new option has to be added to its page's `options` in `settings_places.dart`; `test/settings_places_test.dart` fails if a switch or field isn't there. It doesn't see sliders whose name includes their value: add those by hand.
 - **"Listening enhancements" is gone.** Its options are on Songs to leave out (repeats, other versions, blocked artists), Bluetooth sound profiles, Keep upcoming songs ready, and Radio & mixes (don't learn from this session). The old route opens Songs to leave out.
 - **DJ transitions** moved from the analyzer page to Song transitions, next to crossfade, and harmonic mixing for Radio to Radio & mixes. The analyzer page links to both.
-- **Server hub** is in the side menu under Karaoke & party, and the analyzer page links to it. The server's own web page (`analyzer/hub_web/hub.js`) no longer says it's in Settings; that text still has to go to the server.
+- **Server hub** is in the side menu under Karaoke & party, and the analyzer page links to it. The server's own web page (`analyzer/hub_web/hub.js`) no longer says it's in Settings. **On the server since 2026-12-30** (image `finamp-analyzer:runtime-20261230`, the previous one with only `hub.js` replaced). To go back: `compose.yaml.before-hub-text`, with image `runtime-20261229`.
 - Reviewed by Codex and an independent reviewer. The last three small fixes after their final check (the expired-link text, the keyboard with a screen reader on rows such as Language, sliders found by their whole name) are tested but weren't reviewed again.
 - Not tried on a phone yet. To check there: the Android-only rows (Headphone EQ, Music alarm, Car, night & lock screen, Updates), and that the keyboard stays away after opening a search result and going back.
 
@@ -116,7 +132,7 @@ Confirmed working on 2026-12-28, from an uploaded log covering 28 November to 28
 
 - No `turned off`, `not confirmed` or `changed without a new etag` lines. The log starts on 28 November, so it doesn't show the first check after the update.
 - On 24 December the phone's connection was dropping, and reading the version timed out after 5 s. Checking everything is the intended fallback, but it has two side effects: a weak connection when the app opens sets off the slow sync, and that sync restarts the 7-day timer without checking the Etags. So the next full check is due from 31 December, not 26 December.
-- Possible small fix, not planned: when the version can't be read, leave the resync for next time. Only worth doing if slow syncs get noticed.
+- Since 1.6.106 the resync is left for next time when the version can't be read.
 
 Evidence for relying on the Etag:
 
