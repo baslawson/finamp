@@ -3,10 +3,13 @@ import 'dart:math';
 
 import 'package:chopper/chopper.dart' show ChopperHttpException;
 import 'package:finamp/services/app_opened.dart';
+import 'package:finamp/services/current_track_metadata_provider.dart';
+import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/network_status.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:get_it/get_it.dart';
 
 /// Loads again what failed for want of a connection: lists that couldn't be loaded as the app was opened used to stay
 /// failed until it was closed. One for all, so many failed lists don't each keep checking for a network.
@@ -31,7 +34,14 @@ class SelfRepair {
   Timer? _timer;
   Completer<void> _paused = Completer<void>();
 
-  /// Completes once the app is in front: nobody sees a list in the background, where Android can cut off the app.
+  /// Whether music plays, and each change of it.
+  @visibleForTesting
+  static Stream<bool> Function() playing = () => GetIt.instance.isRegistered<MusicPlayerBackgroundTask>()
+      ? GetIt.instance<MusicPlayerBackgroundTask>().playbackState.map((state) => state.playing)
+      : const Stream.empty();
+
+  /// Completes once the app is in front: nobody sees a list in the background, where Android can cut off the app. Or
+  /// once music plays: then the lock screen may show what's missing, and Android leaves the app alone.
   @visibleForTesting
   static Future<void> Function() inFront = () async {
     if (!const [
@@ -41,10 +51,18 @@ class SelfRepair {
     ].contains(WidgetsBinding.instance.lifecycleState)) {
       return;
     }
-    final shown = Completer<void>();
-    final listener = onAppOpened(shown.complete);
-    await shown.future;
+    final ready = Completer<void>();
+    void done() {
+      if (!ready.isCompleted) ready.complete();
+    }
+
+    final listener = onAppOpened(done);
+    final music = playing().listen((plays) {
+      if (plays) done();
+    });
+    await ready.future;
     listener.dispose();
+    await music.cancel();
   };
 
   /// Whether [error] can pass by itself: no connection, or a server that's starting or overloaded.
@@ -53,13 +71,14 @@ class SelfRepair {
 
   /// Has everything that failed load again now, as the listener asks for it.
   void retryNow() {
-    for (final failed in _waiting.toList()) {
-      _retry(failed);
-    }
+    _retry(_waiting.toList());
   }
 
-  void _retry(_Failed failed) {
-    if (_remove(failed)) failed.again();
+  void _retry(List<_Failed> failed) {
+    for (final one in failed) {
+      if (_remove(one)) one.again();
+    }
+    refreshTrackInBackground();
   }
 
   bool _remove(_Failed? failed) {
@@ -94,7 +113,7 @@ class SelfRepair {
           case NetworkWait.cameBack:
             retryNow();
           case NetworkWait.online:
-            _waiting.where((failed) => failed.left <= Duration.zero).toList().forEach(_retry);
+            _retry(_waiting.where((failed) => failed.left <= Duration.zero).toList());
             if (_waiting.isEmpty) return;
             final next = _waiting.map((failed) => failed.left).reduce((a, b) => a < b ? a : b);
             await _pause(next < _step ? next : _step);

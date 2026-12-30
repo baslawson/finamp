@@ -213,7 +213,7 @@ class FeatureChips extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final queueService = GetIt.instance<QueueService>();
 
-    final metadata = ref.watch(currentTrackMetadataProvider).unwrapPrevious();
+    final metadata = ref.watch(currentTrackDetailsProvider);
 
     return StreamBuilder<FinampQueueItem?>(
       stream: queueService.getCurrentTrackStream(),
@@ -221,12 +221,7 @@ class FeatureChips extends ConsumerWidget {
         if (!snapshot.hasData) {
           return const SizedBox.shrink();
         }
-        final featureState = FeatureState(
-          context: context,
-          currentTrack: snapshot.data,
-          ref: ref,
-          metadata: metadata.valueOrNull,
-        );
+        final featureState = FeatureState(context: context, currentTrack: snapshot.data, ref: ref, metadata: metadata);
 
         // log feature state for debugging
         //TODO if feature chips are disabled, this won't be logged, but is super useful for debugging. Ideally, move the whole metadata stuff into the metadata provider and log it there, and then use the generated values to create the feature chips if needed

@@ -73,14 +73,28 @@ class ChopperAggregateLogger implements Logger {
   void log(Level logLevel, Object? message, [Object? error, StackTrace? stackTrace, Zone? zone]) {
     if (message is chopper.ChopperLogRecord) {
       if (message.request != null) {
-        _requests[message.request]?.writeln(message.message);
+        _requests[message.request]?.writeln(shorten(message.message));
         return;
       } else if (message.response != null) {
-        _responses[message.response]?.writeln(message.message);
+        _responses[message.response]?.writeln(shorten(message.message));
         return;
       }
     }
     _delegate.log(logLevel, message, error, stackTrace, zone);
+  }
+
+  /// The longest line of a request or response that's kept whole: whole lists of songs pushed older history out.
+  static const longestLine = 2000;
+
+  /// Neither a quote nor a brace can be in an address, while a comma alone can.
+  static final _betweenValues = RegExp(r',(?=["{])');
+
+  /// [line] with the end left out if it's long. Only cut between two values, never through an address or a token: half
+  /// of one would no longer be recognized, and so not hidden. The lines with the address and how long it took stay whole.
+  static String shorten(String line) {
+    if (line.length <= longestLine || line.startsWith("--> ") || line.startsWith("<-- ")) return line;
+    final kept = line.lastIndexOf(_betweenValues, longestLine) + 1;
+    return "${line.substring(0, kept)} ...and ${line.length - kept} more characters";
   }
 
   void onStartRequest(chopper.Request request) {

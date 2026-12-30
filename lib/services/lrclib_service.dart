@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:finamp/models/jellyfin_models.dart';
+import 'package:finamp/services/self_repair.dart';
 import 'package:finamp/services/web_request_log.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,10 +10,10 @@ import 'package:logging/logging.dart';
 
 /// LRCLIB lyrics for a track. Kept separate from the metadata so a slow LRCLIB never holds up playback info.
 final lrclibLyricsProvider = FutureProvider.autoDispose.family<LyricDto?, BaseItemDto>((ref, item) async {
-  final lookup = await LrclibService.lookUp(item);
+  final lyrics = await retryOnceConnected(ref, () => LrclibService.lookUp(item));
   // A failed lookup isn't kept, so playing the song again asks again.
-  if (!lookup.failed) ref.keepAlive();
-  return lookup.lyrics;
+  ref.keepAlive();
+  return lyrics;
 });
 
 /// LRCLIB kept answering that it's too busy, even after the retries.
@@ -39,11 +40,11 @@ class LrclibService {
   @visibleForTesting
   static List<Duration> busyRetries = const [Duration(seconds: 2), Duration(seconds: 4)];
 
-  /// Lyrics for [item], preferring synced ones, or null with [failed] false if LRCLIB has none.
-  static Future<({LyricDto? lyrics, bool failed})> lookUp(BaseItemDto item) async {
+  /// Lyrics for [item], preferring synced ones, or null if LRCLIB has none. Throws if it couldn't be asked.
+  static Future<LyricDto?> lookUp(BaseItemDto item) async {
     final title = item.name;
     final artist = item.albumArtist ?? item.artists?.firstOrNull;
-    if (title == null || artist == null) return (lyrics: null, failed: false);
+    if (title == null || artist == null) return null;
 
     try {
       final seconds = item.runTimeTicks == null ? null : item.runTimeTicks! ~/ 10000000;
@@ -69,25 +70,22 @@ class LrclibService {
           );
         }
       }
-      if (result is! Map<String, dynamic> || result["instrumental"] == true) return (lyrics: null, failed: false);
+      if (result is! Map<String, dynamic> || result["instrumental"] == true) return null;
 
       final synced = result["syncedLyrics"] as String?;
       final plain = result["plainLyrics"] as String?;
       final lines = synced != null && synced.trim().isNotEmpty
           ? parseLrc(synced)
           : plain?.split("\n").map((line) => LyricLine(text: line.trim())).toList();
-      if (lines == null || lines.isEmpty) return (lyrics: null, failed: false);
+      if (lines == null || lines.isEmpty) return null;
       _logger.fine("Got ${synced != null ? "synced" : "plain"} LRCLIB lyrics for '$title'");
-      return (
-        lyrics: LyricDto(
-          metadata: LyricMetadata(title: title, artist: artist, isSynced: synced != null),
-          lyrics: lines,
-        ),
-        failed: false,
+      return LyricDto(
+        metadata: LyricMetadata(title: title, artist: artist, isSynced: synced != null),
+        lyrics: lines,
       );
     } catch (e) {
       _logger.warning("Failed to fetch LRCLIB lyrics for '$title'", e);
-      return (lyrics: null, failed: true);
+      rethrow;
     }
   }
 

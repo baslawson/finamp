@@ -615,6 +615,7 @@ abstract class JellyfinApi extends ChopperService {
 
     final connections = RenewableClient(
       () => HttpClient()
+        ..connectionFactory = RenewableClient.connect
         ..connectionTimeout = const Duration(
           seconds: 10,
         ), // if we don't get a response by then, it's probably not worth it to wait any longer. this prevents the server connection test from taking too long

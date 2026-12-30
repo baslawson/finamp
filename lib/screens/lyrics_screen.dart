@@ -173,7 +173,7 @@ class LyricsView extends ConsumerStatefulWidget {
 class _LyricsViewState extends ConsumerState<LyricsView> with WidgetsBindingObserver {
   List<String>? _watchTranslation(MetadataProvider? metadata) {
     if (metadata == null || !ref.watch(lyricsTranslationEnabledProvider)) return null;
-    return ref.watch(lyricsTranslationProvider(_translationRequest(context, metadata.item.id))).valueOrNull;
+    return ref.watch(lyricsTranslationProvider(_translationRequest(context, metadata))).valueOrNull;
   }
 
   late AutoScrollController autoScrollController;
@@ -847,8 +847,11 @@ class LyricsScrollBehavior extends MaterialScrollBehavior {
   }
 }
 
-LyricsTranslationRequest _translationRequest(BuildContext context, BaseItemId trackId) =>
-    (trackId: trackId, language: "the language with locale code ${Localizations.localeOf(context).toLanguageTag()}");
+LyricsTranslationRequest _translationRequest(BuildContext context, MetadataProvider metadata) => (
+  trackId: metadata.item.id,
+  language: "the language with locale code ${Localizations.localeOf(context).toLanguageTag()}",
+  lyrics: LyricsTranslationService.fingerprint(metadata.lyrics?.lyrics),
+);
 
 /// Toggles AI translations under each lyric line.
 class _TranslateLyricsButton extends ConsumerWidget {
@@ -859,7 +862,7 @@ class _TranslateLyricsButton extends ConsumerWidget {
     final metadata = ref.watch(currentTrackMetadataProvider).valueOrNull;
     if (metadata?.lyrics == null) return const SizedBox.shrink();
     final enabled = ref.watch(lyricsTranslationEnabledProvider);
-    final request = _translationRequest(context, metadata!.item.id);
+    final request = _translationRequest(context, metadata!);
     final translation = enabled ? ref.watch(lyricsTranslationProvider(request)) : null;
     if (enabled) {
       ref.listen(lyricsTranslationProvider(request), (_, next) {

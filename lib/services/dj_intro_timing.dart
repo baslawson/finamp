@@ -120,21 +120,33 @@ class DjIntroTiming {
     if (!GetIt.instance.isRegistered<ProviderContainer>()) return null;
     final container = GetIt.instance<ProviderContainer>();
     // Listening keeps the auto-disposed lyrics alive while they load; the player screen shares the same cache.
-    final metadataListener = container.listen(metadataProvider(item), (_, _) {});
+    final lyricsListener = container.listen(serverLyricsProvider(item), (_, _) {});
     try {
-      final metadata = await container.read(metadataProvider(item).future);
-      final fromServer = firstSungLine(metadata?.lyrics?.lyrics);
-      if (fromServer != null || metadata?.lyrics != null) return fromServer;
+      // If the server fails, LRCLIB may still have them.
+      Object? failure;
+      final lyrics = await container
+          .read(serverLyricsProvider(item).future)
+          .then<LyricDto?>(
+            (lyrics) => lyrics,
+            onError: (Object e) {
+              failure = e;
+              return null;
+            },
+          );
+      if (lyrics != null) return firstSungLine(lyrics.lyrics);
       final offline = Hive.isBoxOpen('FinampSettings') && FinampSettingsHelper.finampSettings.isOffline;
       if (offline) return null;
-      final lrclibListener = container.listen(lrclibLyricsProvider(metadata?.item ?? item), (_, _) {});
+      final lrclibListener = container.listen(lrclibLyricsProvider(item), (_, _) {});
       try {
-        return firstSungLine((await container.read(lrclibLyricsProvider(metadata?.item ?? item).future))?.lyrics);
+        final found = firstSungLine((await container.read(lrclibLyricsProvider(item).future))?.lyrics);
+        // Not known, rather than none.
+        if (found == null && failure != null) throw failure!;
+        return found;
       } finally {
         lrclibListener.close();
       }
     } finally {
-      metadataListener.close();
+      lyricsListener.close();
     }
   }
 

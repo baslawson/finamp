@@ -240,8 +240,8 @@ class _TrackMenuState extends ConsumerState<TrackMenu> with TickerProviderStateM
       includePlaybackRowPageIndicator: widget.queueItem != null,
     );
 
-    final metadata = ref.watch(currentTrackMetadataProvider).unwrapPrevious();
-    return widget.childBuilder(stackHeight, menu(context, menuEntries, metadata.value));
+    final metadata = ref.watch(currentTrackDetailsProvider);
+    return widget.childBuilder(stackHeight, menu(context, menuEntries, metadata));
   }
 
   // Normal track menu entries, excluding headers

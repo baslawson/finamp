@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:chopper/chopper.dart' as chopper;
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -56,6 +57,155 @@ void main() {
     await connections.get(url);
     expect(asked[2].$2, isNot(asked[0].$2));
     connections.close();
+  });
+
+  group("connections that aren't being used", () {
+    late DateTime time;
+    setUp(() {
+      time = DateTime(2026);
+      RenewableClient.now = () => time;
+    });
+    tearDown(() => RenewableClient.now = DateTime.now);
+
+    test("are kept for minutes, not Dart's 15 seconds", () {
+      final made = <HttpClient>[];
+      final connections = RenewableClient(() {
+        made.add(HttpClient());
+        return made.last;
+      });
+      connections.renew();
+      expect(made, hasLength(2));
+      expect(made.map((it) => it.idleTimeout), everyElement(const Duration(minutes: 4)));
+      connections.close();
+    }, skip: !Platform.isLinux);
+
+    test("are used again within that time, and not after it", () async {
+      final (at, asked) = await server();
+      final connections = RenewableClient(HttpClient.new);
+      final url = Uri.parse("http://${at.address.host}:${at.port}/");
+      await connections.get(url);
+      time = time.add(const Duration(minutes: 3, seconds: 50));
+      await connections.get(url);
+      expect(asked[1].$2, asked[0].$2);
+      // Since the last request, not the first.
+      time = time.add(const Duration(minutes: 3, seconds: 50));
+      await connections.get(url);
+      expect(asked[2].$2, asked[0].$2);
+      // As when the phone slept, so no timer ran.
+      time = time.add(const Duration(minutes: 4, seconds: 1));
+      await connections.get(url);
+      expect(asked[3].$2, isNot(asked[0].$2));
+      connections.close();
+    });
+
+    test("don't take a request that's still under way with them", () async {
+      final answer = Completer<void>(), arrived = Completer<void>();
+      var asked = 0;
+      final at = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => at.close(force: true));
+      at.listen((request) async {
+        if (++asked == 1) {
+          arrived.complete();
+          await answer.future;
+        }
+        request.response.write("ok");
+        await request.response.close();
+      });
+      final connections = RenewableClient(HttpClient.new);
+      final url = Uri.parse("http://${at.address.host}:${at.port}/");
+      final slow = connections.get(url);
+      await arrived.future;
+      time = time.add(const Duration(minutes: 5));
+      expect((await connections.get(url)).body, "ok");
+      answer.complete();
+      expect((await slow).body, "ok");
+      connections.close();
+    });
+
+    test("don't take one that's still connecting with them either", () async {
+      final (at, _) = await server();
+      final connected = Completer<Socket>();
+      var cancelled = false;
+      var made = 0;
+      final connections = RenewableClient(() {
+        final client = HttpClient();
+        if (++made > 1) return client;
+        return client
+          ..connectionFactory = (url, _, _) async =>
+              ConnectionTask.fromSocket(connected.future, () => cancelled = true);
+      });
+      final url = Uri.parse("http://${at.address.host}:${at.port}/");
+      final telling = connections.post(url, body: "x");
+      await pumpEventQueue();
+      time = time.add(const Duration(minutes: 5));
+      await connections.get(url);
+      expect(cancelled, isFalse);
+      connected.complete(await Socket.connect(at.address, at.port));
+      expect((await telling).statusCode, 200);
+      connections.close();
+    });
+
+    test("nor let one that hangs do so for ever", () async {
+      RenewableClient.patience = const Duration(milliseconds: 50);
+      addTearDown(() => RenewableClient.patience = const Duration(minutes: 2));
+      var asked = 0;
+      final at = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => at.close(force: true));
+      at.listen((request) {
+        // The first is never answered.
+        if (++asked > 1) (request.response..write("ok")).close();
+      });
+      final connections = RenewableClient(HttpClient.new);
+      final url = Uri.parse("http://${at.address.host}:${at.port}/");
+      final hanging = expectLater(connections.get(url), throwsA(isA<http.ClientException>()));
+      while (asked == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      time = time.add(const Duration(minutes: 5));
+      await connections.get(url);
+      await hanging.timeout(const Duration(seconds: 5));
+      connections.close();
+    });
+
+    test("are given up on if they stay silent", () async {
+      final (at, asked) = await server();
+      final url = Uri.parse("http://${at.address.host}:${at.port}/");
+      final task = await RenewableClient.connect(url, null, null);
+      final socket = await task.socket;
+      final option = RawSocketOption.fromInt(RawSocketOption.levelTcp, RenewableClient.tcpUserTimeout, 0);
+      expect(socket.getRawOption(option).buffer.asByteData().getInt32(0, Endian.host), 20000);
+      socket.destroy();
+      final connections = RenewableClient(() => HttpClient()..connectionFactory = RenewableClient.connect);
+      expect((await connections.get(url)).body, '"ok"');
+      expect(asked, hasLength(1));
+      connections.close();
+    }, skip: !Platform.isLinux);
+
+    test("through a proxy, the proxy is connected to", () async {
+      final (at, _) = await server();
+      final task = await RenewableClient.connect(Uri.parse("https://music.example.test/"), at.address.host, at.port);
+      final socket = await task.socket;
+      expect(socket.remotePort, at.port);
+      socket.destroy();
+    });
+
+    test("and one given up on counts as cut off, so what only reads is asked once more", () {
+      expect(CutOffRetry.isCutOff(const HttpException("Connection timed out")), isTrue);
+    });
+
+    test("and that the server closed sooner aren't used, also not to change something", () async {
+      final (at, asked) = await server();
+      at.idleTimeout = const Duration(milliseconds: 50);
+      final connections = RenewableClient(HttpClient.new);
+      final url = Uri.parse("http://${at.address.host}:${at.port}/");
+      await connections.get(url);
+      // The server may take twice its limit.
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect((await connections.post(url, body: "x")).statusCode, 200);
+      expect(asked.map((it) => it.$1), ["GET", "POST"]);
+      expect(asked[1].$2, isNot(asked[0].$2));
+      connections.close();
+    });
   });
 
   test("a request under way isn't cut off by getting new connections", () async {

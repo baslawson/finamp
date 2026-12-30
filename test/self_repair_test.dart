@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:rxdart/rxdart.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -126,6 +127,37 @@ void main() {
     opened.complete();
     await pass(60);
     expect(container.read(list).value, "loaded");
+  });
+
+  test("while music plays it also goes on in the background, as the lock screen can show what's missing", () async {
+    final playing = SelfRepair.playing;
+    addTearDown(() => SelfRepair.playing = playing);
+    final music = BehaviorSubject.seeded(true);
+    addTearDown(music.close);
+    SelfRepair.playing = () => music;
+    SelfRepair.inFront = inFront;
+    Future<void> phone(String state) =>
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+          "flutter/lifecycle",
+          const StringCodec().encodeMessage("AppLifecycleState.$state"),
+          (_) {},
+        );
+    await phone("resumed");
+    await phone("paused");
+    results = [lost];
+    container.listen(list, (_, _) {});
+    await pass(150);
+    expect(container.read(list).value, "loaded");
+    music.add(false);
+    results = [lost];
+    container.invalidate(list);
+    await pass(300);
+    expect(loads, 3, reason: "not without music");
+    music.add(true);
+    await pass(150);
+    expect(container.read(list).value, "loaded", reason: "played again from the lock screen");
+    expect(music.hasListener, isFalse);
+    await phone("resumed");
   });
 
   for (final away in ["paused", "detached"]) {

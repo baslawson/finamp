@@ -47,8 +47,17 @@ void main() {
 
     setUp(() => LrclibService.busyRetries = const [Duration.zero, Duration.zero]);
 
-    Future<({LyricDto? lyrics, bool failed})> lookUp(FutureOr<http.Response> Function(http.Request) answer) =>
-        http.runWithClient(() => LrclibService.lookUp(_song), () => MockClient((request) async => answer(request)));
+    Future<({LyricDto? lyrics, bool failed})> lookUp(FutureOr<http.Response> Function(http.Request) answer) async {
+      try {
+        final lyrics = await http.runWithClient(
+          () => LrclibService.lookUp(_song),
+          () => MockClient((request) async => answer(request)),
+        );
+        return (lyrics: lyrics, failed: false);
+      } catch (_) {
+        return (lyrics: null, failed: true);
+      }
+    }
 
     for (final status in [502, 503, 504]) {
       test("$status gets another try", () async {
@@ -126,7 +135,7 @@ void main() {
           addTearDown(container.dispose);
           Future<void> play() async {
             final listening = container.listen(lrclibLyricsProvider(_song), (_, _) {});
-            await container.read(lrclibLyricsProvider(_song).future);
+            await container.read(lrclibLyricsProvider(_song).future).then((_) {}, onError: (_) {});
             listening.close();
             await pumpEventQueue();
           }

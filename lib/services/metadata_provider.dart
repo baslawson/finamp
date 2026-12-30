@@ -2,6 +2,7 @@ import 'package:collection/collection.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/services/item_by_id_provider.dart';
 import 'package:finamp/services/network_status.dart';
+import 'package:finamp/services/self_repair.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
@@ -23,11 +24,11 @@ class MetadataProvider {
 
   final PlaybackInfoResponse playbackInfo;
   final BaseItemDto item;
-  LyricDto? lyrics;
+  final LyricDto? lyrics;
   bool isDownloaded;
   bool qualifiesForPlaybackSpeedControl;
   double? albumNormalizationGain;
-  List<BaseItemPerson>? people;
+  final List<BaseItemPerson>? people;
 
   MetadataProvider({
     required this.item,
@@ -47,16 +48,75 @@ class MetadataProvider {
   /// Whether lyrics are available, from the server or found on LRCLIB.
   bool get hasLyrics => serverHasLyrics || lyrics != null;
 
-  MetadataProvider withLyrics(LyricDto lyrics) => MetadataProvider(
+  MetadataProvider withLyrics(LyricDto lyrics) => _copyWith(lyrics: lyrics);
+
+  MetadataProvider withPeople(List<BaseItemPerson> people) => _copyWith(people: people);
+
+  MetadataProvider _copyWith({LyricDto? lyrics, List<BaseItemPerson>? people}) => MetadataProvider(
     item: item,
     playbackInfo: playbackInfo,
-    lyrics: lyrics,
+    lyrics: lyrics ?? this.lyrics,
     isDownloaded: isDownloaded,
     qualifiesForPlaybackSpeedControl: qualifiesForPlaybackSpeedControl,
     albumNormalizationGain: albumNormalizationGain,
-    people: people,
+    people: people ?? this.people,
   );
 }
+
+/// The lyrics the server has for a track, or those downloaded with it when offline. Null if there are none. Apart from
+/// [metadataProvider], so the details don't wait for the lyrics.
+final serverLyricsProvider = FutureProvider.autoDispose.family<LyricDto?, BaseItemDto>((ref, item) async {
+  final offline = ref.watch(finampSettingsProvider.isOffline);
+
+  final details = offline || item.hasLyrics != true ? ref.watch(metadataProvider(item).future) : null;
+
+  //!!! only use offline metadata if the app is in offline mode
+  // Finamp should always use the server metadata when online, if possible
+  if (offline) {
+    final downloaded = (await details)?.serverHasLyrics ?? false
+        ? await GetIt.instance<DownloadsService>().getLyricsDownload(baseItem: item)
+        : null;
+    metadataProviderLogger.fine("${downloaded == null ? "No" : "Got"} offline lyrics for '${item.name}'");
+    return downloaded?.lyricDto;
+  }
+
+  try {
+    return await retryOnceConnected(ref, () async {
+      // Usually known beforehand, which saves waiting for the details.
+      if (details != null) {
+        final loaded = await details;
+        // Not known, rather than none. Once the details are there, this starts over.
+        if (loaded == null) throw StateError("the details couldn't be loaded");
+        if (!loaded.serverHasLyrics) return null;
+      }
+      metadataProviderLogger.fine("Fetching lyrics for '${item.name}' (${item.id})");
+      return await GetIt.instance<JellyfinApiHelper>().getLyrics(itemId: item.id);
+    });
+  } catch (e) {
+    metadataProviderLogger.warning("Failed to fetch lyrics for '${item.name}' (${item.id})", e);
+    rethrow;
+  }
+});
+
+/// Everyone who worked on a track, if the player shows them. Not part of the item in lists.
+final trackPeopleProvider = FutureProvider.autoDispose.family<List<BaseItemPerson>?, BaseItemDto>((ref, item) async {
+  final chipConfig = ref.watch(finampSettingsProvider.featureChipsConfiguration);
+  if (ref.watch(finampSettingsProvider.isOffline) ||
+      !chipConfig.enabled ||
+      !chipConfig.features.contains(FinampFeatureChipType.additionalPeople)) {
+    return item.people;
+  }
+  try {
+    final items = await retryOnceConnected(
+      ref,
+      () => GetIt.instance<JellyfinApiHelper>().getItems(itemIds: [item.id], fields: "People"),
+    );
+    return items?.firstOrNull?.people;
+  } catch (e) {
+    metadataProviderLogger.warning("Failed to fetch people for '${item.name}' (${item.id})", e);
+    rethrow;
+  }
+});
 
 final AutoDisposeFutureProviderFamily<MetadataProvider?, BaseItemDto> metadataProvider = FutureProvider.autoDispose
     .family<MetadataProvider?, BaseItemDto>((ref, item) async {
@@ -69,6 +129,19 @@ final AutoDisposeFutureProviderFamily<MetadataProvider?, BaseItemDto> metadataPr
       final downloadsService = GetIt.instance<DownloadsService>();
 
       metadataProviderLogger.fine("Fetching metadata for '${item.name}' (${item.id})");
+
+      //!!! only use offline metadata if the app is in offline mode
+      // Finamp should always use the server metadata when online, if possible
+      final offline = ref.watch(finampSettingsProvider.isOffline);
+      final serverPlaybackInfo = offline
+          ? null
+          : retryOnceConnected(ref, () => jellyfinApiHelper.getPlaybackInfo(item.id)).then<PlaybackInfoResponse?>(
+              (info) => info,
+              onError: (Object e) {
+                metadataProviderLogger.failure("Failed to fetch metadata for '${item.name}' (${item.id})", e);
+                return null;
+              },
+            );
 
       PlaybackInfoResponse? playbackInfo;
       PlaybackInfoResponse? localPlaybackInfo;
@@ -149,24 +222,13 @@ final AutoDisposeFutureProviderFamily<MetadataProvider?, BaseItemDto> metadataPr
         }
       }
 
-      //!!! only use offline metadata if the app is in offline mode
-      // Finamp should always use the server metadata when online, if possible
-      if (ref.watch(finampSettingsProvider.isOffline)) {
+      if (offline) {
         playbackInfo = localPlaybackInfo;
       } else {
-        // fetch from server in online mode
-        metadataProviderLogger.fine(
-          "Fetching metadata for '${item.name}' (${item.id}) from server due to missing attributes",
-        );
-        try {
-          playbackInfo = await jellyfinApiHelper.getPlaybackInfo(item.id);
-        } catch (e) {
-          metadataProviderLogger.failure("Failed to fetch metadata for '${item.name}' (${item.id})", e);
-          return null;
-        }
+        playbackInfo = await serverPlaybackInfo;
 
         // update **PARTS** of playbackInfo with localPlaybackInfo if available
-        if (localPlaybackInfo != null && (playbackInfo.mediaSources?.isNotEmpty ?? false)) {
+        if (playbackInfo != null && localPlaybackInfo != null && (playbackInfo.mediaSources?.isNotEmpty ?? false)) {
           playbackInfo.mediaSources!.first.protocol = localPlaybackInfo.mediaSources!.first.protocol;
           playbackInfo.mediaSources!.first.bitrate = localPlaybackInfo.mediaSources!.first.bitrate;
           var remoteBitDepth = playbackInfo.mediaSources!.first.mediaStreams
@@ -208,18 +270,6 @@ final AutoDisposeFutureProviderFamily<MetadataProvider?, BaseItemDto> metadataPr
         people: item.people,
       );
 
-      final chipConfig = ref.watch(finampSettingsProvider.featureChipsConfiguration);
-      if (!ref.watch(finampSettingsProvider.isOffline) &&
-          chipConfig.enabled &&
-          chipConfig.features.contains(FinampFeatureChipType.additionalPeople)) {
-        try {
-          final withPeople = await jellyfinApiHelper.getItems(itemIds: [item.id], fields: "People");
-          metadata.people = withPeople?.firstOrNull?.people;
-        } catch (e) {
-          metadataProviderLogger.warning("Failed to fetch people for '${item.name}' (${item.id})", e);
-        }
-      }
-
       for (final genre in item.genres ?? []) {
         if (MetadataProvider.speedControlGenres.contains(genre.toLowerCase())) {
           metadata.qualifiesForPlaybackSpeedControl = true;
@@ -240,35 +290,7 @@ final AutoDisposeFutureProviderFamily<MetadataProvider?, BaseItemDto> metadataPr
         metadata.qualifiesForPlaybackSpeedControl = true;
       }
 
-      if (metadata.serverHasLyrics) {
-        //!!! only use offline metadata if the app is in offline mode
-        // Finamp should always use the server metadata when online, if possible
-        if (ref.watch(finampSettingsProvider.isOffline)) {
-          DownloadedLyrics? downloadedLyrics;
-          downloadedLyrics = await downloadsService.getLyricsDownload(baseItem: item);
-          if (downloadedLyrics != null) {
-            metadata.lyrics = downloadedLyrics.lyricDto;
-            metadataProviderLogger.fine("Got offline lyrics for '${item.name}'");
-          } else {
-            metadataProviderLogger.fine("No offline lyrics for '${item.name}'");
-          }
-        } else {
-          metadataProviderLogger.fine("Fetching lyrics for '${item.name}' (${item.id})");
-          try {
-            final lyrics = await jellyfinApiHelper.getLyrics(itemId: item.id);
-            metadata.lyrics = lyrics;
-          } catch (e) {
-            metadataProviderLogger.warning(
-              "Failed to fetch lyrics for '${item.name}' (${item.id}). Metadata might be stale",
-              e,
-            );
-          }
-        }
-      }
-
-      metadataProviderLogger.fine(
-        "Fetched metadata for '${item.name}' (${item.id}): ${metadata.lyrics} ${metadata.hasLyrics}",
-      );
+      metadataProviderLogger.fine("Fetched metadata for '${item.name}' (${item.id})");
 
       return metadata;
     });

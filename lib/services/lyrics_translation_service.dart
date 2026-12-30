@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/ai_service.dart';
 import 'package:finamp/services/current_track_metadata_provider.dart';
@@ -12,7 +13,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// translated automatically once it's on.
 final lyricsTranslationEnabledProvider = StateProvider<bool>((ref) => LyricsTranslationService.enabled);
 
-typedef LyricsTranslationRequest = ({BaseItemId trackId, String language});
+/// [lyrics] is the [LyricsTranslationService.fingerprint] of the lines: a song's lyrics can change while it plays, when
+/// the server's replace those from LRCLIB.
+typedef LyricsTranslationRequest = ({BaseItemId trackId, String language, String lyrics});
 
 /// Translations of the current track's lyric lines, one per line. Empty when the lyrics are already in the
 /// wanted language.
@@ -23,11 +26,9 @@ final lyricsTranslationProvider = FutureProvider.autoDispose.family<List<String>
   final metadata = ref.read(currentTrackMetadataProvider).valueOrNull;
   final lines = metadata?.item.id == request.trackId ? metadata?.lyrics?.lyrics : null;
   if (lines == null) return [];
-  final translation = await LyricsTranslationService.translateCached(
-    request.trackId.raw,
-    [for (final line in lines) line.text ?? ""],
-    request.language,
-  );
+  final translation = await LyricsTranslationService.translateCached(request.trackId.raw, [
+    for (final line in lines) line.text ?? "",
+  ], request.language);
   ref.keepAlive();
   return translation;
 });
@@ -47,6 +48,10 @@ class LyricsTranslationService {
     await SharedPreferencesAsync().setBool(_enabledKey, value);
   }
 
+  static String fingerprint(List<LyricLine>? lines) => sha1
+      .convert(utf8.encode([for (final line in lines ?? const <LyricLine>[]) line.text ?? ""].join("\n")))
+      .toString();
+
   static Future<File> _cacheFile(String trackId, String language) async {
     final directory = Directory("${(await getApplicationSupportDirectory()).path}/lyrics_translations");
     await directory.create(recursive: true);
@@ -56,17 +61,21 @@ class LyricsTranslationService {
 
   /// Like [translate], but each song is only sent to the AI once per language.
   static Future<List<String>> translateCached(String trackId, List<String> lines, String language) async {
+    final lyrics = fingerprint([for (final line in lines) LyricLine(text: line)]);
     final file = await _cacheFile(trackId, language);
     try {
       if (await file.exists()) {
-        final cached = (jsonDecode(await file.readAsString()) as List<dynamic>).cast<String>();
-        if (cached.isEmpty || cached.length == lines.length) return cached;
+        final saved = jsonDecode(await file.readAsString());
+        // Those saved before 1.6.108 are only a list, without saying of which lyrics.
+        final cached = ((saved is Map ? saved["lines"] : saved) as List<dynamic>).cast<String>();
+        final same = saved is Map ? saved["lyrics"] == lyrics : cached.isEmpty || cached.length == lines.length;
+        if (same) return cached;
       }
     } catch (_) {
       // Unreadable cache, translate again.
     }
     final translation = await translate(lines, language);
-    await file.writeAsString(jsonEncode(translation));
+    await file.writeAsString(jsonEncode({"lyrics": lyrics, "lines": translation}));
     return translation;
   }
 
@@ -84,7 +93,10 @@ class LyricsTranslationService {
       schema: {
         "type": "object",
         "properties": {
-          "sameLanguage": {"type": "boolean", "description": "Whether the lyrics are already mostly in the target language"},
+          "sameLanguage": {
+            "type": "boolean",
+            "description": "Whether the lyrics are already mostly in the target language",
+          },
           "lines": {
             "type": "array",
             "description": "One translated line per input line, in order",
