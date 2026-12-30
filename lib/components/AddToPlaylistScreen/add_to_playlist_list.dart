@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
 import 'package:get_it/get_it.dart';
+import 'package:logging/logging.dart';
 
 import '../../menus/playlist_actions_menu.dart';
 import '../../models/jellyfin_models.dart';
@@ -20,6 +21,8 @@ import '../../services/album_screen_provider.dart';
 import '../confirmation_prompt_dialog.dart';
 import '../global_snackbar.dart';
 import 'new_playlist_dialog.dart';
+
+final _logger = Logger("AddToPlaylist");
 
 class AddToPlaylistList extends StatefulWidget {
   const AddToPlaylistList({super.key, required this.itemsToAdd, required this.playlistsFuture});
@@ -98,10 +101,15 @@ class _AddToPlaylistListState extends State<AddToPlaylistList> {
                     BaseItemDtoType.album,
                     BaseItemDtoType.playlist,
                   ].contains(BaseItemDtoType.fromItem(itemsToAdd.first))) {
-                final children = await GetIt.instance<ProviderContainer>().read(
-                  getAlbumOrPlaylistTracksProvider(itemsToAdd.first).future,
-                );
-                itemsToAdd = children.$1;
+                try {
+                  final children = await GetIt.instance<ProviderContainer>().read(
+                    getAlbumOrPlaylistTracksProvider(itemsToAdd.first).future,
+                  );
+                  itemsToAdd = children.$1;
+                } catch (e) {
+                  GlobalSnackbar.actionFailed(e);
+                  return;
+                }
               }
 
               if (!context.mounted) return;
@@ -122,33 +130,44 @@ class _AddToPlaylistListState extends State<AddToPlaylistList> {
                   ];
                   playlistsFuture = oldFuture.then((value) => value + loadingItem);
                 });
+                final BaseItemId newId;
                 try {
-                  var newId = await dialogResult.$1;
+                  newId = await dialogResult.$1;
+                } catch (e) {
+                  GlobalSnackbar.actionFailed(e);
+                  if (!mounted) return;
+                  setState(() {
+                    playlistsFuture = oldFuture;
+                  });
+                  return;
+                }
+                // It's there now, whatever happens to finding out more about it.
+                var playlist = BaseItemDto(id: newId, name: dialogResult.$2, type: "Playlist");
+                // Empty means that it holds the item, but not under which id.
+                var trackId = "";
+                try {
                   // Give the server time to calculate an initial playlist image
                   await Future<void>.delayed(const Duration(seconds: 1));
                   final jellyfinApiHelper = GetIt.instance<JellyfinApiHelper>();
-                  var playlist = await jellyfinApiHelper.getItemById(newId);
+                  playlist = await jellyfinApiHelper.getItemById(newId);
 
-                  String? trackId;
                   if (widget.itemsToAdd.length == 1 &&
                       BaseItemDtoType.fromItem(widget.itemsToAdd.first) == BaseItemDtoType.track) {
                     var playlistItems = await jellyfinApiHelper.getItems(parentItem: playlist, fields: "");
-                    trackId = playlistItems
-                        ?.firstWhere((element) => element.id == widget.itemsToAdd.first.id)
-                        .playlistItemId;
-                  } else {
-                    // Provide a fake playlist id for playlists created with a non-track initial item.
-                    // It will not be used as non-tracks cannot be removed.
-                    trackId = "";
+                    trackId =
+                        playlistItems
+                            ?.firstWhereOrNull((element) => element.id == widget.itemsToAdd.first.id)
+                            ?.playlistItemId ??
+                        "";
                   }
-                  if (!context.mounted) return;
-                  setState(() {
-                    var newItem = [(playlist, false, trackId)];
-                    playlistsFuture = oldFuture.then((value) => value + newItem);
-                  });
                 } catch (e) {
-                  GlobalSnackbar.error(e);
+                  _logger.warning("Couldn't load the new playlist", e);
                 }
+                if (!mounted) return;
+                setState(() {
+                  var newItem = [(playlist, false, trackId)];
+                  playlistsFuture = oldFuture.then((value) => value + newItem);
+                });
               }
             },
           ),
@@ -195,7 +214,8 @@ class _AddToPlaylistTileState extends ConsumerState<AddToPlaylistTile> {
 
   void _updateState() {
     if (!widget.isLoading) {
-      playlistItemId = widget.playlistItemId;
+      // Without an id it's looked up when it's needed.
+      playlistItemId = widget.playlistItemId == "" ? null : widget.playlistItemId;
       childCount = widget.playlist.childCount;
       if (widget.playlistItemId != null) {
         itemIsIncluded = true;
@@ -244,25 +264,17 @@ class _AddToPlaylistTileState extends ConsumerState<AddToPlaylistTile> {
             playlistItemId = newItems?.firstWhereOrNull((x) => x.id == widget.itemsToBeAdded.first.id)?.playlistItemId;
             if (playlistItemId == null) {
               // We were already not part of the playlist,. so removal is complete
+              if (!mounted) return false;
               setState(() {
                 childCount = newItems?.length ?? 0;
                 itemIsIncluded = false;
               });
               return false;
             }
-            if (!context.mounted) {
-              return true;
-            }
           }
-          // part of playlist, remove
-          bool removed = await removeFromPlaylist(
-            context,
-            widget.itemsToBeAdded.first,
-            widget.playlist,
-            playlistItemId!,
-            confirm: false,
-          );
-          if (removed) {
+          // part of playlist, remove, also when the menu was closed meanwhile
+          bool removed = await removeFromPlaylistNow(widget.playlist, playlistItemId!);
+          if (removed && mounted) {
             setState(() {
               childCount = childCount == null ? null : childCount! - 1;
               itemIsIncluded = false;
@@ -298,14 +310,21 @@ class _AddToPlaylistTileState extends ConsumerState<AddToPlaylistTile> {
                 onConfirmed: () => confirmed = true,
               ),
             );
-            if (!confirmed || !context.mounted) return false;
+            if (!confirmed) return false;
           }
-          bool added = await addItemsToPlaylist(context, widget.itemsToBeAdded, widget.playlist);
-          if (added) {
+          bool added = await addItemsToPlaylist(widget.itemsToBeAdded, widget.playlist);
+          if (added && mounted) {
             final jellyfinApiHelper = GetIt.instance<JellyfinApiHelper>();
-            var newItems = await jellyfinApiHelper.getItems(parentItem: widget.playlist, fields: "");
+            List<BaseItemDto>? newItems;
+            try {
+              newItems = await jellyfinApiHelper.getItems(parentItem: widget.playlist, fields: "");
+            } catch (e) {
+              // It's been added all the same. Its place in the playlist is looked up when it's taken out again.
+              _logger.warning("Couldn't load the playlist it was added to", e);
+            }
+            if (!mounted) return true;
             setState(() {
-              childCount = newItems?.length ?? 0;
+              childCount = newItems?.length ?? childCount;
               playlistItemId = newItems
                   ?.firstWhereOrNull((x) => x.id == widget.itemsToBeAdded.first.id)
                   ?.playlistItemId;
@@ -313,7 +332,7 @@ class _AddToPlaylistTileState extends ConsumerState<AddToPlaylistTile> {
             });
             return true; // this is called before the state is updated
           }
-          return false;
+          return added;
         }
       },
       enabled: !isOffline,

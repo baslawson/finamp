@@ -174,36 +174,38 @@ Future<bool> removeFromPlaylist(
       ),
     );
   }
-  if (isConfirmed) {
-    try {
-      await GetIt.instance<JellyfinApiHelper>().removeItemsFromPlaylist(
-        playlistId: parent.id,
-        entryIds: [playlistItemId],
-      );
-
-      // re-sync playlist to delete removed item if not required anymore
-      final downloadsService = GetIt.instance<DownloadsService>();
-      unawaited(
-        downloadsService.resync(
-          DownloadStub.fromItem(type: DownloadItemType.collection, item: parent),
-          null,
-          keepSlow: true,
-        ),
-      );
-
-      playlistRemovalsCache.add(parent.id.raw + playlistItemId);
-
-      GlobalSnackbar.message((context) => AppLocalizations.of(context)!.removedFromPlaylist, isConfirmation: true);
-      return true;
-    } catch (err) {
-      GlobalSnackbar.error(err);
-      return false;
-    }
-  }
-  return false;
+  return isConfirmed && await removeFromPlaylistNow(parent, playlistItemId);
 }
 
-Future<bool> addItemsToPlaylist(BuildContext context, List<BaseItemDto> items, BaseItemDto parent) async {
+/// Removes the song at [playlistItemId] from [parent] and shows the result, also with the menu it was asked from closed.
+Future<bool> removeFromPlaylistNow(BaseItemDto parent, String playlistItemId) async {
+  try {
+    await GetIt.instance<JellyfinApiHelper>().removeItemsFromPlaylist(
+      playlistId: parent.id,
+      entryIds: [playlistItemId],
+    );
+
+    // re-sync playlist to delete removed item if not required anymore
+    final downloadsService = GetIt.instance<DownloadsService>();
+    unawaited(
+      downloadsService.resync(
+        DownloadStub.fromItem(type: DownloadItemType.collection, item: parent),
+        null,
+        keepSlow: true,
+      ),
+    );
+
+    playlistRemovalsCache.add(parent.id.raw + playlistItemId);
+
+    GlobalSnackbar.message((context) => AppLocalizations.of(context)!.removedFromPlaylist, isConfirmation: true);
+    return true;
+  } catch (err) {
+    GlobalSnackbar.actionFailed(err);
+    return false;
+  }
+}
+
+Future<bool> addItemsToPlaylist(List<BaseItemDto> items, BaseItemDto parent) async {
   // Albums and playlists do not seem to add in the correct order, so manually fetch and add all children instead of
   // relying on server to do that.
   if (items.length == 1 &&
@@ -232,7 +234,7 @@ Future<bool> addItemsToPlaylist(BuildContext context, List<BaseItemDto> items, B
     ),
   );
 
-  GlobalSnackbar.message((scaffold) => AppLocalizations.of(context)!.confirmAddedToPlaylist, isConfirmation: true);
+  GlobalSnackbar.message((context) => AppLocalizations.of(context)!.confirmAddedToPlaylist, isConfirmation: true);
   return true;
 }
 

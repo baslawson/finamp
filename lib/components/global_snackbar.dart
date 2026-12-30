@@ -154,9 +154,15 @@ class GlobalSnackbar {
     );
   }
 
+  /// Says that something the user asked for failed with [error]. Unlike [error], which keeps quiet about most lost
+  /// connections as they'd come up for everything loading by itself, this always shows.
+  static void actionFailed(Object error) => NetworkStatus.isNetworkFailure(error)
+      ? message((context) => AppLocalizations.of(context)!.connectionFailed)
+      : _enqueue((context) => _error(context, error, always: true));
+
   /// Show an unlocalized error message to the user
   static void error(dynamic event) => _enqueue((context) => _error(context, event));
-  static void _error(BuildContext context, dynamic event) {
+  static void _error(BuildContext context, dynamic event, {bool always = false}) {
     // Suppress common transient network error "Failed host lookup"
     bool suppressError = false;
     if (event is SocketException || event is ClientException) {
@@ -172,7 +178,7 @@ class GlobalSnackbar {
           event.toString().contains("Could not fetch the response for GET");
     }
 
-    if (suppressError) {
+    if (suppressError && !always) {
       _logger.info("Suppressed error: $event", event);
       return;
     }

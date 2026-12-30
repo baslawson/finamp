@@ -157,13 +157,29 @@ void main() {
     });
   });
 
-  testWidgets('turned off, covers are not saved on the phone', (tester) async {
+  testWidgets("turned off, covers are not saved on the phone, but still come over the app's connections", (
+    tester,
+  ) async {
     CoverCache.enabled = false;
+    final originalFetch = CoverCache.fetcher;
+    addTearDown(() => CoverCache.fetcher = originalFetch);
+    final fetched = <String>[];
     await tester.runAsync(() async {
-      // The test environment answers every network request with an error, so the plain network image fails.
-      await expectLater(_decode(CachedImage(NetworkImage(_url, scale: 0.25), 'cover200200')), throwsA(anything));
+      final png = await (await cover(FileSource.Online)).file.readAsBytes();
+      CoverCache.fetcher = (url) async {
+        fetched.add(url);
+        return png;
+      };
+      (await _decode(CachedImage(NetworkImage(_url, scale: 0.25), 'cover200200'))).dispose();
     });
-    expect(downloads, 0);
+    expect(
+      [fetched, downloads, kept],
+      [
+        [_url],
+        0,
+        <String>[],
+      ],
+    );
   });
 
   test('the setting is remembered, on by default, and turning it off deletes the saved covers', () async {

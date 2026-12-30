@@ -1,14 +1,14 @@
 import 'dart:async';
-import 'dart:io' show FileSystemException, HttpException, TlsException;
+import 'dart:io' show FileSystemException, TlsException;
 
 import 'package:finamp/services/network_status.dart';
 import 'package:flutter/foundation.dart' show Uint8List, ValueNotifier, visibleForTesting;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
-import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'artwork_file_cache.dart';
+import 'cover_download.dart';
 
 /// Covers drawn at a size (lists, grids, the home screen) saved on the phone, so they show at once after a restart and
 /// offline instead of being fetched from the server every time Finamp opens. Kept apart from the player's covers, so
@@ -31,7 +31,12 @@ class CoverCache {
   // per cleanup, so it can briefly hold more.
   static CacheManager? _manager;
   static CacheManager get _cache => _manager ??= CacheManager(
-    Config('finampCovers', stalePeriod: const Duration(days: 365), maxNrOfCacheObjects: 2000),
+    Config(
+      'finampCovers',
+      stalePeriod: const Duration(days: 365),
+      maxNrOfCacheObjects: 2000,
+      fileService: CoverDownload(),
+    ),
   );
 
   @visibleForTesting
@@ -53,7 +58,7 @@ class CoverCache {
   @visibleForTesting
   static Future<void> Function() empty = () => _cache.emptyCache();
 
-  /// The cover at [url] straight from the server, not kept: for when the phone's storage fails.
+  /// The cover at [url] straight from the server, not kept: for when covers aren't kept, or the phone's storage fails.
   static Future<Uint8List> fetch(String url) => fetcher(url);
 
   /// Whether [error] came from the server or the connection rather than the phone's storage: asking again directly
@@ -61,11 +66,7 @@ class CoverCache {
   static bool isNetworkFailure(Object error) => error is TlsException || NetworkStatus.isNetworkFailure(error);
 
   @visibleForTesting
-  static Future<Uint8List> Function(String url) fetcher = (url) async {
-    final response = await http.get(Uri.parse(url));
-    if (response.statusCode != 200) throw HttpException('Cover request answered ${response.statusCode}');
-    return response.bodyBytes;
-  };
+  static Future<Uint8List> Function(String url) fetcher = CoverDownload.bytes;
 
   @visibleForTesting
   static Future<void> Function(String key) forget = (key) => _cache.removeFile(key);

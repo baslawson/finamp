@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:file/file.dart' as cache;
 import 'package:finamp/services/artwork_file_cache.dart';
 import 'package:finamp/services/cover_cache.dart';
+import 'package:finamp/services/cover_download.dart';
 import 'package:finamp/services/theme_provider.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
@@ -49,7 +50,9 @@ final Map<String?, AlbumImageRequest> albumRequestsCache = {};
 
 // This caches mappings between cache keys and files on the player screen, to avoid the async delay of checking if
 // the cached file actually exists when transitioning between non-precached items with identical images.
-final _imageCache = DefaultCacheManager();
+// Keeps the name of the library's own cache, so covers saved before are still found. Nothing else may use that one: the
+// audio service gets a [StubImageCache].
+final _imageCache = CacheManager(Config(DefaultCacheManager.key, fileService: CoverDownload()));
 final _playerImageCache = ArtworkFileCache(
   read: (key) => _imageCache.getFileFromCache(key),
   download: (url, key) => _imageCache.downloadFile(url, key: key),
@@ -244,12 +247,16 @@ class CachedImage extends ImageProvider<CachedImage> {
   ImageStreamCompleter loadImage(CachedImage key, ImageDecoderCallback decode) {
     final base = key._base;
     final cacheKey = key.cacheKey;
-    // A cover from the server is kept on the phone, so it doesn't have to be fetched again after a restart.
-    if (base is NetworkImage && cacheKey != null && CoverCache.enabled) {
+    // A cover from the server is kept on the phone, so it doesn't have to be fetched again after a restart. Turned off,
+    // it still comes over the app's own connections.
+    if (base is NetworkImage && cacheKey != null) {
       var saved = false;
       final completer = MultiFrameImageStreamCompleter(
         codec: () async {
           Uint8List bytes;
+          if (!CoverCache.enabled) {
+            return decode(await ui.ImmutableBuffer.fromUint8List(await CoverCache.fetch(base.url)));
+          }
           try {
             bytes = await CoverCache.bytes(base.url, cacheKey, stable: key.stable);
             saved = true;

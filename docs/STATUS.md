@@ -13,7 +13,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 - **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.108). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,843 tests on 2026-12-30). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,875 tests on 2026-12-31). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -38,6 +38,16 @@ Not done yet:
 - Tugtainer's settings haven't been checked. They're in its main instance, which needs a login. Since 7 November its agent has only listed containers and inspected images, never updated one. With Jellyfin pinned, this only matters for the other containers.
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
+
+## 1.6.109: playlists keep their order, covers don't wait for each other (2026-12-31)
+
+Found by reading the code after the 1.6.103 log had nothing left to show.
+
+1. **Editing a playlist** (`playlist_edit_screen.dart`) started from the list in the order playlists were last *viewed* in, and saving puts back exactly that list: removing one song from a playlist viewed by name rewrote its whole order. It also kept following that list, so switching to offline mode replaced it with only the downloaded songs. Now `getPlaylistTracksToEdit` loads the playlist's own order from the server, once; a failure shows why, with Retry. While saving nothing can be changed, by touch or by keyboard (it wouldn't be saved), and leaving during or just after it shows no error and closes nothing else.
+2. **Covers** (`cover_download.dart`): the cache library fetches ten at once without any time limit, so ten without an answer kept all others waiting. Each now gets 30 s of silence at most, and they go over the API's own connections (`RenewableClient`), so also the 4 minutes of 1.6.108. The player's covers keep the library's cache name (`DefaultCacheManager.key`), so what's saved is still found: nothing else may use that cache. An answer the library doesn't read (an error) is ended by hand, or its connection stays open.
+3. **The add-to-playlist menu** finishes a change when it's closed too soon, and always shows the result. `GlobalSnackbar.error` keeps quiet about most lost connections on purpose; what the user asked for goes through `GlobalSnackbar.actionFailed`, which doesn't. Adding songs also says so now when the server refuses (`addInSlices`): that was shown as added.
+
+Reviews: Codex found 2 problems and an independent agent 6, with 2 in common, among them "Added" when the server refused, and "failed" when only looking up the playlist afterwards did. The recheck found two small ones: a new playlist that couldn't be looked up was shown unticked, and the name could still be changed by keyboard while saving. All fixed, each with a test. Left as it is: adding more than 200 songs goes in parts, so when a later part fails, the earlier ones are in the playlist already.
 
 ## 1.6.108: less waiting for the server (2026-12-30)
 
@@ -192,6 +202,7 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 
 ## To check next
 
+- **1.6.109 on the phone:** view a playlist sorted by name, edit it and take out one song: the others should keep the playlist's own order. Scroll through covers with a bad signal: they should come back by themselves. Untick a playlist in the add-to-playlist menu and close it straight away.
 - **1.6.108 on the phone:** a new log after a day of use, to compare with 1.6.103 (1.3 s for a request after a pause, 2.6 s for a song's details with lyrics); lock-screen lyrics after a lost connection with the screen off.
 - **1.6.107 on the phone:** swipe the app away while music plays and open it again; no network for ten seconds with Home open, and again while streaming; "Download again" on an album that's playing; the coloured row under Offline mode in the side menu (automatic offline mode may be paused).
 - **Backup & restore (1.6.103):** export on one phone and import on another; check the logins, keys and settings.

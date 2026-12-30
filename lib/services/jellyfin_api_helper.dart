@@ -946,9 +946,16 @@ class JellyfinApiHelper {
     required List<BaseItemId> ids,
   }) async {
     assert(_verifyCallable());
+    await addInSlices(jellyfinApi, playlistId, ids);
+  }
+
+  @visibleForTesting
+  static Future<void> addInSlices(jellyfin_api.JellyfinApi api, BaseItemId playlistId, List<BaseItemId> ids) async {
     // since this uses query parameters, things can break when trying to add a ton of items at once. So we chunk this instead
     for (final slice in ids.slices(200)) {
-      await jellyfinApi.addItemsToPlaylist(playlistId: playlistId, ids: slice.join(","));
+      final response = await api.addItemsToPlaylist(playlistId: playlistId, ids: slice.join(","));
+      // The server refusing it doesn't throw by itself.
+      if (!response.isSuccessful) throw ChopperHttpException(response);
     }
   }
 

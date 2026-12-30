@@ -200,15 +200,18 @@ class _PlaylistActionsPlaylistListTileState extends ConsumerState<PlaylistAction
         });
         try {
           final confirmedState = await widget.onToggle(newState);
+          if (!mounted) return;
           setState(() {
             isLoading = false;
             currentState = confirmedState;
           });
         } catch (e) {
+          // Also with the menu closed by now: then this is the only sign that it didn't work.
+          GlobalSnackbar.actionFailed(e);
+          if (!mounted) return;
           setState(() {
             isLoading = false;
           });
-          GlobalSnackbar.error(e);
         }
       },
       isLoading: isLoading,

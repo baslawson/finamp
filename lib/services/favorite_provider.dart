@@ -88,7 +88,7 @@ class IsFavorite extends _$IsFavorite {
         FeedbackHelper.feedback(FeedbackType.heavy);
       } catch (e) {
         state = oldState;
-        GlobalSnackbar.error(e);
+        GlobalSnackbar.actionFailed(e);
       }
     });
     state = isFavorite;

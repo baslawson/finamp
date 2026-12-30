@@ -19,6 +19,7 @@ import 'package:finamp/services/feedback_helper.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
+import 'package:finamp/services/network_status.dart';
 import 'package:finamp/services/permission_providers.dart';
 import 'package:finamp/services/theme_provider.dart';
 import 'package:flutter/material.dart';
@@ -26,6 +27,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_sticky_header/flutter_sticky_header.dart';
 import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
 import 'package:get_it/get_it.dart';
+import 'package:logging/logging.dart';
 
 class PlaylistEditScreen extends ConsumerStatefulWidget {
   const PlaylistEditScreen({super.key, required this.playlist});
@@ -38,12 +40,20 @@ class PlaylistEditScreen extends ConsumerStatefulWidget {
 }
 
 class _PlaylistEditScreenState extends ConsumerState<PlaylistEditScreen> {
+  static final _logger = Logger("PlaylistEditScreen");
+
   // UI constants
   static const double _coverSize = 130.0; // kept for reuse
   static const double _wrapSpacing = 12.0; // kept for reuse
 
   late BaseItemDto playlist;
   bool _isLoading = true;
+
+  /// Why the songs couldn't be loaded.
+  Object? _loadError;
+
+  /// Everything is saved, and the screen closes by itself in a moment.
+  bool _saved = false;
 
   String? _name;
   bool? _publicVisibility;
@@ -110,34 +120,32 @@ class _PlaylistEditScreenState extends ConsumerState<PlaylistEditScreen> {
   void initState() {
     super.initState();
     playlist = widget.playlist;
-    _isLoading = true;
     _name = playlist.name;
-    _fetchPublicVisibility();
-    final tracksAsync = ref.read(getDefaultSortedPlaylistTracksProvider(playlist));
-    final (allTracks, playableTracks) = tracksAsync.valueOrNull ?? (<BaseItemDto>[], <BaseItemDto>[]);
-    playlistTracks = List.from(allTracks);
-    if (tracksAsync.hasValue) {
-      setState(() => _isLoading = false);
-    } else {
-      // wait for playlist tracks, then mark loading as false
-      ref.listenManual<AsyncValue<(List<BaseItemDto>, List<BaseItemDto>)>>(
-        getDefaultSortedPlaylistTracksProvider(playlist),
-        (_, tracksAsyncLoaded) {
-          if (mounted) {
-            final (allTracksLoaded, playableTracksLoaded) =
-                tracksAsyncLoaded.valueOrNull ?? (<BaseItemDto>[], <BaseItemDto>[]);
-            setState(() {
-              playlistTracks = List.from(allTracksLoaded);
-              _initialTrackIdsOrder = playlistTracks.map((t) => t.id.raw).toList();
-              _isLoading = false;
-            });
-          }
-        },
-      );
-    }
+    unawaited(_fetchPublicVisibility());
+    unawaited(_loadTracks());
     _initialName = _name ?? '';
     _initialVisibility = _publicVisibility ?? false;
     _initialTrackIdsOrder = playlistTracks.map((t) => t.id.raw).toList();
+  }
+
+  /// Loads the songs once: loading them again later, as when the app goes offline, would undo what's been changed here.
+  Future<void> _loadTracks() async {
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
+    try {
+      final tracks = await getPlaylistTracksToEdit(playlist);
+      if (!mounted) return;
+      setState(() {
+        playlistTracks = List.of(tracks);
+        _initialTrackIdsOrder = playlistTracks.map((t) => t.id.raw).toList();
+        _isLoading = false;
+      });
+    } catch (e) {
+      _logger.warning("Couldn't load the playlist's songs", e);
+      if (mounted) setState(() => _loadError = e);
+    }
   }
 
   Future<File?> filePicker() async {
@@ -148,18 +156,25 @@ class _PlaylistEditScreenState extends ConsumerState<PlaylistEditScreen> {
 
   Future<void> _fetchPublicVisibility() async {
     if (_publicVisibility != null) return;
-    final resultPlaylist = await _jellyfinApiHelper.getPlaylist(playlist.id);
-    setState(() {
-      _publicVisibility = resultPlaylist.openAccess;
-      _initialVisibility = _publicVisibility ?? false;
-    });
+    try {
+      final openAccess = (await _jellyfinApiHelper.getPlaylist(playlist.id)).openAccess;
+      if (!mounted) return;
+      setState(() {
+        // Changed while this loaded, the choice stays.
+        _publicVisibility ??= openAccess;
+        _initialVisibility = openAccess ?? false;
+      });
+    } catch (e) {
+      _logger.warning("Couldn't find out whether the playlist is public", e);
+    }
   }
 
   Future<void> _saveOrUpdatePlaylist() async {
     final formState = _formKey.currentState;
     if (formState != null && formState.validate()) {
-      setState(() => _isUpdating = true);
       formState.save();
+      // What's changed from here on wouldn't be saved, so nothing can be, by touch or by keyboard.
+      setState(() => _isUpdating = true);
       try {
         if (_hasMetadataChanged) {
           // Jellyfin can't handle updating both the track list and name at the same time, so make two separate requests
@@ -187,7 +202,8 @@ class _PlaylistEditScreenState extends ConsumerState<PlaylistEditScreen> {
           await _jellyfinApiHelper.setItemPrimaryImage(itemId: playlist.id, imageFile: newAlbumImage!);
         }
         musicScreenRefreshStream.add(null); // refresh playlist content
-        ref.invalidate(getAlbumOrPlaylistTracksProvider(playlist));
+        // Not through ref: the screen may have been left while saving.
+        GetIt.instance<ProviderContainer>().invalidate(getAlbumOrPlaylistTracksProvider(playlist));
         final downloadsService = GetIt.instance<DownloadsService>();
         unawaited(
           downloadsService.resync(
@@ -201,14 +217,18 @@ class _PlaylistEditScreenState extends ConsumerState<PlaylistEditScreen> {
         // GlobalSnackbar.message((context) => AppLocalizations.of(context)!.playlistUpdated, isConfirmation: true);
         // Trigger success flash before pop
         _playlistSaveFeedbackController.success();
+        setState(() => _saved = true);
         await Future<void>.delayed(const Duration(milliseconds: 750));
+        if (!mounted) return;
         setState(() {
           _isUpdating = false;
+          _saved = false;
           _resetDirtyBaseline();
         });
-        if (mounted) Navigator.of(context).pop();
+        // Not when it's already closing, or it would take the screen below with it.
+        if (ModalRoute.of(context)?.isCurrent ?? false) Navigator.of(context).pop();
       } catch (e) {
-        GlobalSnackbar.error(e);
+        GlobalSnackbar.actionFailed(e);
         if (mounted) setState(() => _isUpdating = false);
       }
     }
@@ -236,113 +256,145 @@ class _PlaylistEditScreenState extends ConsumerState<PlaylistEditScreen> {
           );
 
     return PopScope(
-      canPop: !_isDirty,
+      canPop: !_isDirty || _saved,
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop) return;
         final shouldDiscard = await _confirmDiscardChanges();
         if (shouldDiscard && context.mounted) Navigator.of(context).pop();
       },
       child: Scaffold(
-        body: PaddedCustomScrollview(
-          bottomPadding: 120.0,
-          slivers: [
-            SliverAppBar(
-              title: Text(AppLocalizations.of(context)!.editItemTitle(BaseItemDtoType.fromItem(playlist).name)),
-              leading: FinampAppBarBackButton(),
-              actions: [
-                if (_isDirty)
-                  IconButtonWithSemantics(
-                    label: AppLocalizations.of(context)!.updatePlaylistButtonLabel,
-                    icon: TablerIcons.device_floppy,
-                    onPressed: _isUpdating ? null : () async => await _saveOrUpdatePlaylist(),
+        body: ExcludeFocus(
+          excluding: _isUpdating,
+          child: PaddedCustomScrollview(
+            bottomPadding: 120.0,
+            slivers: [
+              SliverAppBar(
+                title: Text(AppLocalizations.of(context)!.editItemTitle(BaseItemDtoType.fromItem(playlist).name)),
+                leading: FinampAppBarBackButton(),
+                actions: [
+                  if (_isDirty)
+                    IconButtonWithSemantics(
+                      label: AppLocalizations.of(context)!.updatePlaylistButtonLabel,
+                      icon: TablerIcons.device_floppy,
+                      onPressed: _isUpdating ? null : () async => await _saveOrUpdatePlaylist(),
+                    ),
+                ],
+                expandedHeight: kToolbarHeight + 125 + 48,
+                pinned: true,
+                centerTitle: false,
+                titleSpacing: 0,
+                flexibleSpace: ItemTheme(
+                  item: playlist,
+                  child: AbsorbPointer(
+                    absorbing: _isUpdating,
+                    child: _HeaderSection(
+                      formKey: _formKey,
+                      coverSize: _coverSize,
+                      name: _name,
+                      albumImage: playlist,
+                      canEdit: ref.watch(canEditMetadataProvider),
+                      publicVisibility: _publicVisibility ?? false,
+                      trackCountString: trackCountString,
+                      trackDurationString: trackDurationString,
+                      onPickImage: () async {
+                        final file = await filePicker();
+                        if (file == null || !mounted) return;
+                        setState(() => newAlbumImage = file);
+                      },
+                      newAlbumImage: newAlbumImage,
+                      onNameChanged: (v) => setState(() => _name = v),
+                      onVisibilityChanged: (v) => setState(() => _publicVisibility = v),
+                      onSubmit: () async => await _saveOrUpdatePlaylist(),
+                    ),
                   ),
-              ],
-              expandedHeight: kToolbarHeight + 125 + 48,
-              pinned: true,
-              centerTitle: false,
-              titleSpacing: 0,
-              flexibleSpace: ItemTheme(
-                item: playlist,
-                child: _HeaderSection(
-                  formKey: _formKey,
-                  coverSize: _coverSize,
-                  name: _name,
-                  albumImage: playlist,
-                  canEdit: ref.watch(canEditMetadataProvider),
-                  publicVisibility: _publicVisibility ?? false,
-                  trackCountString: trackCountString,
-                  trackDurationString: trackDurationString,
-                  onPickImage: () async {
-                    final file = await filePicker();
-                    if (file == null) return;
-                    setState(() => newAlbumImage = file);
-                  },
-                  newAlbumImage: newAlbumImage,
-                  onNameChanged: (v) => setState(() => _name = v),
-                  onVisibilityChanged: (v) => setState(() => _publicVisibility = v),
-                  onSubmit: () async => await _saveOrUpdatePlaylist(),
                 ),
               ),
-            ),
-            if (_isLoading)
-              ItemTheme(
-                item: playlist,
-                child: Builder(
-                  builder: (context) {
-                    return SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(20.0),
-                          child: CircularProgressIndicator(
-                            valueColor: AlwaysStoppedAnimation<Color>(ColorScheme.of(context).primary),
+              if (_loadError case final error?)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20.0),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: 12.0,
+                        children: [
+                          Text(
+                            NetworkStatus.describe(error, AppLocalizations.of(context)!),
+                            textAlign: TextAlign.center,
+                          ),
+                          FilledButton(onPressed: _loadTracks, child: Text(AppLocalizations.of(context)!.retry)),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              else if (_isLoading)
+                ItemTheme(
+                  item: playlist,
+                  child: Builder(
+                    builder: (context) {
+                      return SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(20.0),
+                            child: CircularProgressIndicator(
+                              valueColor: AlwaysStoppedAnimation<Color>(ColorScheme.of(context).primary),
+                            ),
                           ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
+                )
+              else ...[
+                SliverIgnorePointer(
+                  ignoring: _isUpdating,
+                  sliver: SliverReorderableList(
+                    autoScrollerVelocityScalar: 20.0,
+                    onReorderItem: (oldIndex, newIndex) {
+                      if (!mounted) return;
+                      setState(() {
+                        playlistTracks.insert(newIndex, playlistTracks.removeAt(oldIndex));
+                      });
+                    },
+                    onReorderStart: (_) => FeedbackHelper.feedback(FeedbackType.selection),
+                    findChildIndexCallback: (Key key) {
+                      key = key as GlobalObjectKey;
+                      final valueKey = key.value as ValueKey<String>;
+                      final index = playlistTracks.indexWhere((item) => item.id == valueKey.value);
+                      if (index == -1) return null;
+                      return index;
+                    },
+                    itemCount: playlistTracks.length,
+                    itemBuilder: (context, index) {
+                      final item = playlistTracks[index];
+                      return Material(
+                        type: MaterialType.transparency,
+                        key: ValueKey(item.id),
+                        child: EditListTile(
+                          item: item,
+                          listIndex: index,
+                          onRemoveOrRestore: () {
+                            setState(() => removedTracks.add(playlistTracks.removeAt(index)));
+                          },
+                          onTap: (bool playable) {},
+                        ),
+                      );
+                    },
+                  ),
                 ),
-              )
-            else ...[
-              SliverReorderableList(
-                autoScrollerVelocityScalar: 20.0,
-                onReorderItem: (oldIndex, newIndex) {
-                  if (!mounted) return;
-                  setState(() {
-                    playlistTracks.insert(newIndex, playlistTracks.removeAt(oldIndex));
-                  });
-                },
-                onReorderStart: (_) => FeedbackHelper.feedback(FeedbackType.selection),
-                findChildIndexCallback: (Key key) {
-                  key = key as GlobalObjectKey;
-                  final valueKey = key.value as ValueKey<String>;
-                  final index = playlistTracks.indexWhere((item) => item.id == valueKey.value);
-                  if (index == -1) return null;
-                  return index;
-                },
-                itemCount: playlistTracks.length,
-                itemBuilder: (context, index) {
-                  final item = playlistTracks[index];
-                  return Material(
-                    type: MaterialType.transparency,
-                    key: ValueKey(item.id),
-                    child: EditListTile(
-                      item: item,
-                      listIndex: index,
-                      onRemoveOrRestore: () {
-                        setState(() => removedTracks.add(playlistTracks.removeAt(index)));
-                      },
-                      onTap: (bool playable) {},
-                    ),
-                  );
-                },
-              ),
-              _RemovedTracksSection(
-                removedTracks: removedTracks,
-                onRestore: (index) => setState(() => playlistTracks.add(removedTracks.removeAt(index))),
-              ),
+                SliverIgnorePointer(
+                  ignoring: _isUpdating,
+                  sliver: _RemovedTracksSection(
+                    removedTracks: removedTracks,
+                    onRestore: (index) => setState(() => playlistTracks.add(removedTracks.removeAt(index))),
+                  ),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
         floatingActionButton: _isDirty
             ? ItemTheme(
@@ -488,17 +540,20 @@ class _HeaderSection extends ConsumerWidget {
                           ),
                         ),
                         FormField<bool>(
-                          builder: (state) => CheckboxListTile(
-                            value: publicVisibility,
-                            title: Text(
-                              AppLocalizations.of(context)!.publiclyVisiblePlaylist,
-                              textAlign: TextAlign.left,
+                          builder: (state) => Material(
+                            type: MaterialType.transparency,
+                            child: CheckboxListTile(
+                              value: publicVisibility,
+                              title: Text(
+                                AppLocalizations.of(context)!.publiclyVisiblePlaylist,
+                                textAlign: TextAlign.left,
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(vertical: 0.0, horizontal: 4.0),
+                              onChanged: (value) {
+                                state.didChange(value);
+                                if (value != null) onVisibilityChanged(value);
+                              },
                             ),
-                            contentPadding: const EdgeInsets.symmetric(vertical: 0.0, horizontal: 4.0),
-                            onChanged: (value) {
-                              state.didChange(value);
-                              if (value != null) onVisibilityChanged(value);
-                            },
                           ),
                         ),
                         Padding(

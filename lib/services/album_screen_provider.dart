@@ -44,6 +44,11 @@ Future<(List<BaseItemDto>, List<BaseItemDto>)> getAlbumOrPlaylistTracks(Ref ref,
   return (allTracks, playableTracks);
 }
 
+/// The songs of [playlist] to edit: all of them as the server has them now, in the playlist's own order, whatever order
+/// playlists are shown in or whether the app is offline. Saving puts back exactly this list.
+Future<List<BaseItemDto>> getPlaylistTracksToEdit(BaseItemDto playlist) async =>
+    await GetIt.instance<JellyfinApiHelper>().getItems(parentItem: playlist) ?? [];
+
 SortAndFilterController _defaultPlaylistSort = SortAndFilterController.trackSettings(ContentType.inPlaylistOrAlbum);
 
 @riverpod

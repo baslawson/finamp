@@ -123,16 +123,24 @@ class CutOffRetry implements Interceptor {
             "Broken pipe",
           ].any(error.toString().contains);
 
+  /// Does [ask], and once more over new connections of [client] when it's cut off. [what] is for the log.
+  static Future<T> once<T>(http.Client client, String what, Future<T> Function() ask) async {
+    final before = client is RenewableClient ? client._connections : null;
+    try {
+      return await ask();
+    } catch (error) {
+      if (!isCutOff(error)) rethrow;
+      _logger.info("Cut off, asking once more: $what");
+      // Several cut off together need new connections only once.
+      if (client is RenewableClient && client._connections == before) client.renew();
+      await Future<void>.delayed(pause);
+      return await ask();
+    }
+  }
+
   @override
   FutureOr<Response<BodyType>> intercept<BodyType>(Chain<BodyType> chain) async {
-    try {
-      return await chain.proceed(chain.request);
-    } catch (error) {
-      if (chain.request.method != "GET" || !isCutOff(error)) rethrow;
-      _logger.info("Cut off, asking once more: ${chain.request.url.path}");
-      client.renew();
-      await Future<void>.delayed(pause);
-      return await chain.proceed(chain.request);
-    }
+    if (chain.request.method != "GET") return chain.proceed(chain.request);
+    return once(client, chain.request.url.path, () async => chain.proceed(chain.request));
   }
 }
