@@ -12,6 +12,18 @@ import 'package:get_it/get_it.dart';
 
 import 'menu_entry.dart';
 
+/// What's downloaded for [item] from its menu; for an artist or genre that's what's in the current library.
+DownloadStub downloadStubFor(BaseItemDto item) {
+  final library = GetIt.instance<FinampUserHelper>().currentUser?.currentView;
+  return switch (BaseItemDtoType.fromItem(item)) {
+    BaseItemDtoType.track => DownloadStub.fromItem(type: DownloadItemType.track, item: item),
+    BaseItemDtoType.artist || BaseItemDtoType.genre => DownloadStub.fromFinampCollection(
+      FinampCollection(type: FinampCollectionType.collectionWithLibraryFilter, library: library, item: item),
+    ),
+    _ => DownloadStub.fromItem(type: DownloadItemType.collection, item: item),
+  };
+}
+
 class AdaptiveDownloadLockDeleteMenuEntry extends ConsumerWidget implements HideableMenuEntry {
   final BaseItemDto baseItem;
 
@@ -21,7 +33,7 @@ class AdaptiveDownloadLockDeleteMenuEntry extends ConsumerWidget implements Hide
   Widget build(BuildContext context, WidgetRef ref) {
     final downloadsService = GetIt.instance<DownloadsService>();
 
-    final DownloadStub downloadStub = _getStub();
+    final DownloadStub downloadStub = downloadStubFor(baseItem);
 
     final DownloadItemStatus? downloadStatus = ref.watch(downloadsService.statusProvider((downloadStub, null)));
 
@@ -36,20 +48,12 @@ class AdaptiveDownloadLockDeleteMenuEntry extends ConsumerWidget implements Hide
     }
   }
 
-  DownloadStub _getStub() {
-    final library = GetIt.instance<FinampUserHelper>().currentUser?.currentView;
-    return switch (BaseItemDtoType.fromItem(baseItem)) {
-      BaseItemDtoType.track => DownloadStub.fromItem(type: DownloadItemType.track, item: baseItem),
-      BaseItemDtoType.artist || BaseItemDtoType.genre => DownloadStub.fromFinampCollection(
-        FinampCollection(type: FinampCollectionType.collectionWithLibraryFilter, library: library, item: baseItem),
-      ),
-      _ => DownloadStub.fromItem(type: DownloadItemType.collection, item: baseItem),
-    };
-  }
-
   @override
   bool get isVisible {
-    final DownloadItemStatus downloadStatus = GetIt.instance<DownloadsService>().getStatus(_getStub(), null);
+    final DownloadItemStatus downloadStatus = GetIt.instance<DownloadsService>().getStatus(
+      downloadStubFor(baseItem),
+      null,
+    );
 
     return downloadStatus.isRequired || !FinampSettingsHelper.finampSettings.isOffline;
   }

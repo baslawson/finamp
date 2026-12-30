@@ -266,6 +266,46 @@ void main() {
     expectPlaying('b', Duration.zero);
   });
 
+  test('a song whose file is gone is streamed from a queue made afresh, and skipped if that fails too', () async {
+    var reloads = 0;
+    for (final streams in [true, false]) {
+      reloads = 0;
+      final names = streams ? ['a', 'b', 'c'] : ['d', 'e', 'f'];
+      queue.reload = () async {
+        reloads++;
+        if (streams) native.broken.clear();
+        await load(names, index: 1, play: false);
+      };
+      await load(names);
+      native.broken[1] = error('IO_FILE_NOT_FOUND');
+      native.device!
+        ..index = 1
+        ..fail(0, native.broken[1]);
+      await wait(500);
+      expect(reloads, 1);
+      expect(current, streams ? 'b' : 'f');
+      expect(player.playbackState.value.processingState, AudioProcessingState.ready);
+      native.broken.clear();
+      player.forgetUnplayable();
+    }
+  });
+
+  test("a song whose file is gone is waited for if there's no connection to stream it either", () async {
+    queue.reload = () => load(['g', 'h', 'i'], index: 1, play: false);
+    addTearDown(() => queue.reload = () async {});
+    await load(['g', 'h', 'i']);
+    online = false;
+    native.offline = true;
+    native.device!
+      ..index = 1
+      ..fail(0, error('IO_FILE_NOT_FOUND'));
+    await wait(700);
+    expect(current, 'h');
+    back();
+    await wait(400);
+    expectPlaying('h', Duration.zero);
+  });
+
   test("songs the server doesn't get to are skipped, three at most, and then it's over", () async {
     await load(['a', 'b', 'c', 'd', 'e', 'f'], at: start);
     final timeout = error('IO_NETWORK_CONNECTION_TIMEOUT');

@@ -24,6 +24,7 @@ import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/radio_tuning.dart';
 import 'package:finamp/services/listening_preferences.dart';
+import 'package:finamp/services/network_status.dart';
 import 'package:finamp/services/server_health_guard.dart';
 import 'package:finamp/services/smart_shuffle.dart';
 import 'package:finamp/services/played_recently.dart';
@@ -243,7 +244,7 @@ class _SmartShuffleMenuState extends ConsumerState<_SmartShuffleMenu> {
       _genre = null;
       ref.invalidate(_smartShuffleGenresProvider);
     } catch (e) {
-      GlobalSnackbar.message((_) => e.toString());
+      GlobalSnackbar.message((context) => NetworkStatus.describe(e, context.l10n));
     } finally {
       if (mounted) setState(() => _tidying = false);
     }

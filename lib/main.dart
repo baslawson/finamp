@@ -102,6 +102,7 @@ import 'package:finamp/services/client_certificate_installer.dart';
 import 'package:finamp/services/data_source_service.dart';
 import 'package:finamp/services/dbus_manager.dart';
 import 'package:finamp/services/discord_rpc.dart';
+import 'package:finamp/services/home_cache.dart';
 import 'package:finamp/services/home_widget_service.dart';
 import 'package:finamp/services/downloads_service.dart';
 import 'package:finamp/services/downloads_service_backend.dart';
@@ -247,6 +248,7 @@ Future<void> main(List<String> args, {bool integrationTesting = false, bool logi
     _mainLog.info("Setup PlayOnService");
     await _setupPlaybackServices();
     _mainLog.info("Setup audio player");
+    AutoOffline.startWatching();
     await _setupKeepScreenOnHelper();
     _mainLog.info("Setup KeepScreenOnHelper");
     await _setupDiscordRpc();
@@ -431,7 +433,8 @@ Future<void> _setupProviders() async {
   await container.read(finampSettingsProvider.future);
 
   DataSourceService.create();
-  AutoOffline.startWatching();
+  // Read while the rest is set up, so Home has it as it opens.
+  container.read(homeCacheProvider.future).ignore();
 
   // While frames are off (the app in the background) the providers are kept going by rebuilding their scope each
   // second, so the timer only runs then.

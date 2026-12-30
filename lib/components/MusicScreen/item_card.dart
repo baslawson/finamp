@@ -12,7 +12,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../extensions/localizations.dart';
-import '../../services/item_by_id_provider.dart';
+import '../../services/home_cache.dart';
 
 const double _itemCollectionCardTextSpacing = 6;
 const double queuesHomeSectionWidth = 160;
@@ -147,13 +147,13 @@ class HomeScreenQueueTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     int remainingTracks = info.trackCount - info.previousTracks.length;
 
-    BaseItemDto? track = info.currentTrack == null ? null : ref.watch(itemByIdProvider(info.currentTrack!)).valueOrNull;
+    BaseItemDto? track = info.currentTrack == null ? null : ref.watch(homeItemProvider(info.currentTrack!));
 
     QueueItemSource source = info.source;
     if (source.wantsItem) {
       // BaseItemId uses String equals, the linter is mistaken.
       // ignore: provider_parameters
-      final sourceItem = ref.watch(itemByIdProvider(BaseItemId(source.id))).valueOrNull;
+      final sourceItem = ref.watch(homeItemProvider(BaseItemId(source.id)));
       if (sourceItem != null) {
         source = source.withItem(sourceItem);
       }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:finamp/components/themed_bottom_sheet.dart';
 import 'package:finamp/menus/components/menuEntries/adaptive_download_lock_delete_menu_entry.dart';
+import 'package:finamp/menus/components/menuEntries/redownload_menu_entry.dart';
 import 'package:finamp/menus/components/menuEntries/add_to_playlist_menu_entry.dart';
 import 'package:finamp/menus/components/menuEntries/delete_from_server_menu_entry.dart';
 import 'package:finamp/menus/components/menuEntries/edit_item_menu_entry.dart';
@@ -38,6 +39,7 @@ Future<void> showModalPlaylistMenu({
       MixBuilderMenuEntry(baseItem: item),
       StartRadioMenuEntry(baseItem: item),
       AdaptiveDownloadLockDeleteMenuEntry(baseItem: item),
+      RedownloadMenuEntry(baseItem: item),
       ToggleFavoriteMenuEntry(baseItem: item),
       EditItemMenuEntry(baseItem: item),
       DeleteFromServerMenuEntry(baseItem: item),

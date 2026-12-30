@@ -7,9 +7,9 @@ import 'package:chopper/chopper.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/services/http_aggregate_logging_interceptor.dart';
+import 'package:finamp/services/renewable_client.dart';
 import 'package:flutter/foundation.dart';
 import 'package:get_it/get_it.dart';
-import 'package:http/io_client.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../models/jellyfin_models.dart';
@@ -613,13 +613,14 @@ abstract class JellyfinApi extends ChopperService {
   static JellyfinApi create({required bool inForeground, required bool verboseLogging}) {
     final chopperHttpLogLevel = httpLogLevel(debug: kDebugMode, verbose: verboseLogging, inForeground: inForeground);
 
+    final connections = RenewableClient(
+      () => HttpClient()
+        ..connectionTimeout = const Duration(
+          seconds: 10,
+        ), // if we don't get a response by then, it's probably not worth it to wait any longer. this prevents the server connection test from taking too long
+    );
     final client = ChopperClient(
-      client: http.IOClient(
-        HttpClient()
-          ..connectionTimeout = const Duration(
-            seconds: 10,
-          ), // if we don't get a response by then, it's probably not worth it to wait any longer. this prevents the server connection test from taking too long
-      ),
+      client: connections,
       // The first part of the URL is now here
       services: [
         // The generated implementation
@@ -631,11 +632,17 @@ abstract class JellyfinApi extends ChopperService {
         /// Gets baseUrl from SharedPreferences.
         JellyfinInterceptor(inForeground),
         HttpAggregateLoggingInterceptor(level: chopperHttpLogLevel),
+        CutOffRetry(connections),
       ],
     );
 
     // The generated class with the ChopperClient passed in
     return _$JellyfinApi(client);
+  }
+
+  /// Has what's asked from now on go over new connections, as the phone changed networks.
+  void renewConnections() {
+    if (client.httpClient case final RenewableClient connections) connections.renew();
   }
 }
 

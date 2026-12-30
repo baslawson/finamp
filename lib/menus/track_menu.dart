@@ -18,6 +18,7 @@ import 'package:finamp/l10n/app_localizations.dart';
 import 'package:finamp/menus/components/menuEntries/share_card_menu_entry.dart';
 import 'package:finamp/menus/components/menuEntries/normalization_details_menu_entry.dart';
 import 'package:finamp/menus/components/menuEntries/adaptive_download_lock_delete_menu_entry.dart';
+import 'package:finamp/menus/components/menuEntries/redownload_menu_entry.dart';
 import 'package:finamp/menus/components/menuEntries/add_to_playlist_menu_entry.dart';
 import 'package:finamp/menus/components/menuEntries/clear_queue_menu_entry.dart';
 import 'package:finamp/menus/components/menuEntries/create_playlist_from_current_queue.dart';
@@ -270,6 +271,7 @@ class _TrackMenuState extends ConsumerState<TrackMenu> with TickerProviderStateM
       PrepareKaraokeMenuEntry(item: widget.item, part: KaraokePart.both),
       StartRadioMenuEntry(baseItem: widget.item),
       AdaptiveDownloadLockDeleteMenuEntry(baseItem: widget.item),
+      RedownloadMenuEntry(baseItem: widget.item),
       ToggleFavoriteMenuEntry(baseItem: widget.item),
       ShareCardMenuEntry(baseItem: widget.item),
       NormalizationDetailsMenuEntry(item: widget.item),

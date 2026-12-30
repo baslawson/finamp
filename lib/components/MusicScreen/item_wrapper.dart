@@ -141,6 +141,13 @@ class _ItemCollectionWrapperState extends ConsumerState<ItemWrapper> {
   }
 
   @override
+  void didUpdateWidget(ItemWrapper oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Items are equal by id: a newer version of the same one, as when Home's saved items are replaced.
+    if (!identical(oldWidget.item, widget.item)) mutableItem = widget.item;
+  }
+
+  @override
   Widget build(BuildContext context) {
     local = AppLocalizations.of(context)!;
 

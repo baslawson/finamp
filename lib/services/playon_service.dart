@@ -115,6 +115,16 @@ class PlayOnService {
     await startListener();
   }
 
+  /// Connects again, to the server's address as it is now.
+  Future<void> reconnect() async {
+    closeListener();
+    // An attempt under way sees it's to stop, and does once it has its answer.
+    while (abortConnect && socketState == SocketState.connecting) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (abortConnect) await startListener();
+  }
+
   Future<void> startListener() async {
     abortConnect = false;
     try {

@@ -1,7 +1,8 @@
 import 'dart:async';
-import 'dart:io' show HttpException, SocketException, WebSocketException;
+import 'dart:io' show HandshakeException, HttpException, SocketException, WebSocketException;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:finamp/l10n/app_localizations.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
@@ -31,7 +32,16 @@ class NetworkStatus {
       error is HttpException ||
       error is WebSocketException ||
       error is TimeoutException ||
+      isCutHandshake(error) ||
       (error is WebSocketChannelException && (error.inner == null || isNetworkFailure(error.inner)));
+
+  /// Whether the connection ended while it was being secured, as when the phone switches networks just then.
+  static bool isCutHandshake(Object? error) =>
+      error is HandshakeException && error.message.contains("Connection terminated during handshake");
+
+  /// What to show for [error]: a failed connection's own message is a line of technical detail.
+  static String describe(Object error, AppLocalizations l10n) =>
+      isNetworkFailure(error) ? l10n.connectionFailed : error.toString();
 
   /// Without the connectivity plugin (tests, unsupported platforms) the network counts as there.
   @visibleForTesting

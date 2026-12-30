@@ -17,7 +17,9 @@ import 'downloads_service.dart';
 import 'finamp_settings_helper.dart';
 import 'item_by_id_provider.dart';
 import 'jellyfin_api_helper.dart';
+import 'home_cache.dart';
 import 'music_providers.dart';
+import 'self_repair.dart';
 
 part 'music_screen_provider.g.dart';
 
@@ -32,8 +34,15 @@ class PagedContent extends _$PagedContent {
   /// Whether the pages last shown were the downloads, and from which library.
   ({bool offline, BaseItemId? library})? _shownFrom;
 
-  /// Whether the old pages are on show while the downloads list is rebuilt.
+  /// Whether old pages are on show: those from before while the downloads list is rebuilt, or what Home showed last
+  /// time while the new ones are loaded.
   bool _showingOld = false;
+
+  /// Whether what Home showed last time is on show for want of anything newer, as the server is out of reach.
+  bool _fellBack = false;
+
+  /// What Home showed last time, for the user logged in now: not another's while theirs is opened.
+  HomeCache? get _homeCache => ref.watch(homeCacheProvider).unwrapPrevious().valueOrNull;
 
   @override
   PagingState<int, FinampDisplayableOrPlayable> build(FinampDisplayable<FinampDisplayableOrPlayable> request) {
@@ -64,6 +73,15 @@ class PagedContent extends _$PagedContent {
     if (_pageSizes.isEmpty) {
       return PagingState(pages: null, keys: null, isLoading: false, hasNextPage: true, error: null);
     }
+    // Home shows the first of them, and keeps those for the next time.
+    final forHome =
+        request is FinampPlayableDto &&
+        _pageSizes.first == homeScreenSectionItemLimit &&
+        !ref.watch(finampSettingsProvider.isOffline);
+    final homeKey = forHome ? _unpagedHomeKey(request as FinampPlayableDto) : null;
+    final homeCache = forHome ? _homeCache : null;
+    final random = request is FinampSortable && (request as FinampSortable).sortConfig.sortBy == SortBy.random;
+    bool showingSaved = false;
     final provider = getChildrenProvider(item: request);
     final watched = ref.watch(provider);
     final page = watched.unwrapPrevious();
@@ -77,6 +95,10 @@ class PagedContent extends _$PagedContent {
       if (page.value != null) {
         output = page.value!;
         hasNextPage = false;
+        if (homeKey != null && homeCache != null) {
+          final shown = page.value!.take(homeScreenSectionItemLimit).whereType<FinampPlayableDto>();
+          homeCache.saveList(homeKey, [for (final child in shown) child.item]);
+        }
       }
     } else if (page is AsyncLoading) {
       /*if (page.value != null) {
@@ -90,6 +112,14 @@ class PagedContent extends _$PagedContent {
     } else if (page is AsyncError) {
       error = page.error;
     }
+    if (output != null) {
+      _fellBack = false;
+    } else if (homeKey != null && (!random || error != null || _fellBack)) {
+      // Not for a random order that's still loading: it would be shuffled under the finger.
+      output = homeCache?.list(homeKey)?.map(FinampPlayableDto.fromItem).toList();
+      showingSaved = output != null && isLoading;
+      if (error != null) _fellBack = output != null;
+    }
 
     _dependencies = [provider];
 
@@ -99,6 +129,7 @@ class PagedContent extends _$PagedContent {
     };
     final old = _keepOld(watched.isReloading, (offline: ref.watch(finampSettingsProvider.isOffline), library: library));
     if (old != null) return old;
+    _showingOld = showingSaved;
 
     return PagingState<int, FinampDisplayableOrPlayable>(
       pages: output == null ? null : [output],
@@ -125,7 +156,14 @@ class PagedContent extends _$PagedContent {
         musicRequest = request;
     }
 
+    final from = (
+      offline:
+          ref.watch(finampSettingsProvider.isOffline) ||
+          musicRequest.sortConfig.filters.any((x) => x.type == ItemFilterType.isFullyDownloaded),
+      library: musicRequest.library.resolve(ref),
+    );
     bool reloading = false;
+    bool showingSaved = false;
     int offset = 0;
     for (int i = 0; i < _pageSizes.length; i++) {
       final provider = loadHomeSectionItemsProvider(request: musicRequest, startIndex: offset, limit: _pageSizes[i]);
@@ -155,6 +193,28 @@ class PagedContent extends _$PagedContent {
       } else if (page is AsyncError) {
         error = page.error;
       }
+      // What Home showed last time, until there's something newer. Not for a random order that's still loading: it has
+      // nothing newer, only others, see [loadHomeSectionItems].
+      if (page is AsyncData) {
+        if (i == 0) _fellBack = false;
+      } else if (i == 0 &&
+          !from.offline &&
+          _pageSizes[i] == homeScreenSectionItemLimit &&
+          (page is AsyncError || _fellBack || musicRequest.sortConfig.sortBy != SortBy.random)) {
+        final saved = _homeCache?.list(_homeKey(musicRequest, from.library));
+        if (saved != null) {
+          pages.add(saved.map(FinampPlayableDto.fromItem).toList());
+          keys.add(offset);
+          if (saved.length < _pageSizes[i]) hasNextPage = false;
+          showingSaved = page is AsyncLoading;
+          if (page is AsyncError) {
+            // These are all there is: what follows on the server now may not go with them.
+            _fellBack = true;
+            hasNextPage = false;
+            break;
+          }
+        }
+      }
       offset += _pageSizes[i];
     }
 
@@ -164,16 +224,11 @@ class PagedContent extends _$PagedContent {
     // The downloads list being rebuilt because the downloads changed: keep showing all of the old pages until every new
     // one is ready, or the list would jump back to the top. Not across a switch of mode or library, nor a refresh,
     // which start again from loading; marked as loading meanwhile so nothing plays from the old pages.
-    final from = (
-      offline:
-          ref.watch(finampSettingsProvider.isOffline) ||
-          musicRequest.sortConfig.filters.any((x) => x.type == ItemFilterType.isFullyDownloaded),
-      library: musicRequest.library.resolve(ref),
-    );
     // Kept while this is, even with no pages loaded during a refresh, so a random order isn't lost and shuffled again.
     if (from.offline) ref.listen(offlineHomeSectionItemsProvider(musicRequest), (_, _) {});
     final old = _keepOld(reloading, from);
     if (old != null) return old;
+    _showingOld = showingSaved;
 
     return PagingState<int, FinampDisplayableOrPlayable>(
       pages: pages.isEmpty ? null : pages,
@@ -183,6 +238,12 @@ class PagedContent extends _$PagedContent {
       error: error,
     );
   }
+
+  String _unpagedHomeKey(FinampPlayableDto of) => HomeCache.listKey(
+    [BaseItemDtoType.fromItem(of.item).name, of.item.id.raw, if (of is Artist) of.type.name].join(" "),
+    of is Artist ? _libraryIdOf(ref, of.library) : null,
+    of is FinampSortable ? (of as FinampSortable).sortConfig : SortAndFilterConfiguration.defaultSort,
+  );
 
   void newPage({int pageSize = musicScreenPageSize}) {
     if (!state.isLoading) {
@@ -253,6 +314,8 @@ class PagedContent extends _$PagedContent {
   }
 
   void retry() {
+    // What these are made from, where it's that which failed.
+    SelfRepair.instance.retryNow();
     for (var provider in _dependencies) {
       // Reading one that isn't there would make it, such as the offline list while online.
       if (ref.exists(provider) && ref.read(provider).hasError) {
@@ -376,9 +439,57 @@ Future<List<BaseItemDto>?> loadHomeSectionItems(
     return loadHomeSectionItemsOffline(ref: ref, request: request, startIndex: startIndex, limit: limit);
   }
 
-  final result = await _fetchMusicScreenPageOnline(ref, request: request, startIndex: startIndex, limit: limit);
-  return result.items;
+  final opening = ref.watch(homeCacheProvider.future);
+  return retryOnceConnected(ref, () async {
+    // Only Home asks for this many, and keeps what it shows for the next time.
+    final forHome = startIndex == 0 && limit == homeScreenSectionItemLimit;
+    if (!forHome) {
+      return (await _fetchMusicScreenPageOnline(ref, request: request, startIndex: startIndex, limit: limit)).items;
+    }
+    final key = _homeKey(request, _libraryIdOf(ref, request.library));
+    if (request.sortConfig.sortBy == SortBy.random) {
+      final ready = (await opening).takeRandom(key);
+      if (ready != null) {
+        ref.read(_nextRandomProvider(request).future).ignore();
+        return ready;
+      }
+    }
+    final items = (await _fetchMusicScreenPageOnline(
+      ref,
+      request: request,
+      startIndex: startIndex,
+      limit: limit,
+    )).items;
+    if (items != null) (await opening).saveList(key, items);
+    return items;
+  });
 }
+
+/// The library [library] stands for, watched on its own: the rest of the user changes without the lists doing so.
+BaseItemId? _libraryIdOf(Ref ref, LibraryId library) => library == currentLibraryPlaceholder
+    ? ref.watch<BaseItemId?>(FinampUserHelper.finampCurrentUserProvider.select((user) => user?.currentViewId))
+    : library.resolve(ref);
+
+String _homeKey(MusicScreenPlayable request, BaseItemId? library) =>
+    HomeCache.listKey(request.tab.name, library, request.sortConfig);
+
+/// Gets another selection of [request], in random order, for Home to open with next time.
+final _nextRandomProvider = FutureProvider.autoDispose.family<void, MusicScreenPlayable>((ref, request) async {
+  final untilDone = ref.keepAlive();
+  try {
+    final key = _homeKey(request, _libraryIdOf(ref, request.library));
+    final cache = await ref.watch(homeCacheProvider.future);
+    final result = await _fetchMusicScreenPageOnline(
+      ref,
+      request: request,
+      startIndex: 0,
+      limit: homeScreenSectionItemLimit,
+    );
+    if (result.items case final items?) cache.saveList(key, items);
+  } finally {
+    untilDone.close();
+  }
+});
 
 /// Total item count for [request], ignoring pagination. CarPlay uses this to
 /// decide whether a view needs the letter picker.
@@ -424,7 +535,10 @@ Future<QueryResult_BaseItemDto> _fetchMusicScreenPageOnline(
   // TODO refactor so we only need to provide the id?
   BaseItemDto? library;
   if (libraryId != null) {
-    library = await ref.watch(itemByIdProvider(libraryId).future);
+    // Usually one of the user's own, which are known without asking for it first.
+    library =
+        ref.read(FinampUserHelper.finampCurrentUserProvider)?.views[libraryId] ??
+        await ref.watch(itemByIdProvider(libraryId).future);
     if (library == null) {
       return QueryResult_BaseItemDto(totalRecordCount: 0, startIndex: 0, items: []);
     }
@@ -967,31 +1081,34 @@ Future<List<BaseItemDto>?> getJellyfinCollection(
   } else {
     final letterFilter = sortConfig.filters.firstWhereOrNull((x) => x.type == ItemFilterType.startsWithCharacter);
     final letter = letterFilter?.extraString;
-    return GetIt.instance<JellyfinApiHelper>().getItems(
-      parentItem: collection,
-      recursive: false, //!!! prevent loading tracks and albums from inside the collection items
-      sortBy: sortConfig.sortBy.jellyfinName(null),
-      sortOrder: sortConfig.sortOrder.toString(),
-      filters: sortConfig.filters
-          .map(
-            (filter) => switch (filter.type) {
-              ItemFilterType.isFavorite => "IsFavorite",
-              ItemFilterType.isFullyDownloaded => null, // only applicable for offline mode
-              ItemFilterType.startsWithCharacter => null, // handled via nameStartsWith/nameLessThan below
-              ItemFilterType.genreFilter => throw UnimplementedError(),
-              ItemFilterType.artistFilter => throw UnimplementedError(),
-              ItemFilterType.searchTerm => throw UnimplementedError(),
-              ItemFilterType.isUnplayed => "IsUnplayed",
-            },
-          )
-          .nonNulls
-          .join(","),
-      isFavorite: JellyfinApiHelper.getIsFavoriteFilter(ContentType.mixed, sortConfig.filters),
-      // TODO allow filtering collection child types?
-      //includeItemTypes: sectionInfo.contentType.itemType?.jellyfinName,
-      // "#" follows jellyfin-web and maps to NameLessThan=A.
-      nameStartsWith: letter == null || letter == "#" ? null : letter,
-      nameLessThan: letter == "#" ? "A" : null,
+    return retryOnceConnected(
+      ref,
+      () => GetIt.instance<JellyfinApiHelper>().getItems(
+        parentItem: collection,
+        recursive: false, //!!! prevent loading tracks and albums from inside the collection items
+        sortBy: sortConfig.sortBy.jellyfinName(null),
+        sortOrder: sortConfig.sortOrder.toString(),
+        filters: sortConfig.filters
+            .map(
+              (filter) => switch (filter.type) {
+                ItemFilterType.isFavorite => "IsFavorite",
+                ItemFilterType.isFullyDownloaded => null, // only applicable for offline mode
+                ItemFilterType.startsWithCharacter => null, // handled via nameStartsWith/nameLessThan below
+                ItemFilterType.genreFilter => throw UnimplementedError(),
+                ItemFilterType.artistFilter => throw UnimplementedError(),
+                ItemFilterType.searchTerm => throw UnimplementedError(),
+                ItemFilterType.isUnplayed => "IsUnplayed",
+              },
+            )
+            .nonNulls
+            .join(","),
+        isFavorite: JellyfinApiHelper.getIsFavoriteFilter(ContentType.mixed, sortConfig.filters),
+        // TODO allow filtering collection child types?
+        //includeItemTypes: sectionInfo.contentType.itemType?.jellyfinName,
+        // "#" follows jellyfin-web and maps to NameLessThan=A.
+        nameStartsWith: letter == null || letter == "#" ? null : letter,
+        nameLessThan: letter == "#" ? "A" : null,
+      ),
     );
   }
 }

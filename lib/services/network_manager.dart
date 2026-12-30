@@ -5,10 +5,15 @@ import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/l10n/app_localizations.dart';
+import 'package:finamp/services/app_opened.dart';
+import 'package:finamp/services/auto_offline_switch.dart';
 import 'package:finamp/services/downloads_service.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
+import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/playon_service.dart';
+import 'package:flutter/foundation.dart' show setEquals, visibleForTesting;
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
@@ -25,34 +30,36 @@ Logger _networKSwitcherLogger = Logger("Network Switcher");
 
 int activeDelayCounter = 0;
 
-/// This stream receives update when autoOffline enters/exists the 7 second confirmation/validation timeout
+/// This stream receives update when autoOffline enters/exists the confirmation/validation timeout
 final autoOfflineStatusStream = StreamController<int>.broadcast();
 final autoOfflineStatusProvider = StreamProvider((ref) {
   return autoOfflineStatusStream.stream;
 }).select((v) => v.valueOrNull ?? 0);
 
-final StreamSubscription<List<ConnectivityResult>> _listener = Connectivity().onConnectivityChanged.listen(
-  _onConnectivityChange,
-);
-
 @riverpod
 class AutoOffline extends _$AutoOffline {
+  /// Follows the network from now on. Everything it switches must have been set up before.
   static void startWatching() {
-    ProviderContainer container = GetIt.instance<ProviderContainer>();
+    GetIt.instance<ProviderContainer>().listen(autoOfflineProvider, (_, automationState) {
+      _networkAutomationLogger.info("${automationState > 0 ? "Enabled" : "Paused"} Automation");
+      // instantly check if offline mode should be on
+      if (automationState > 0) unawaited(_followNetwork());
+    }, fireImmediately: true);
 
-    container.listen(autoOfflineProvider, (_, automationState) {
-      bool automationEnabled = automationState > 0;
-      _networkAutomationLogger.info("${automationEnabled ? "Enabled" : "Paused"} Automation");
+    Connectivity().onConnectivityChanged.listen((connections) {
+      _networkAutomationLogger.info("Network Change: ${connections.map((element) => element.name).join(", ")}");
+      if (_networks.isNew(connections)) GetIt.instance<JellyfinApiHelper>().renewConnections();
+      unawaited(_followNetwork(connections));
+    });
 
-      if (automationEnabled) {
-        _listener.resume();
-        // instantly check if offline mode should be on
-        _onConnectivityChange(null);
-      } else {
-        _listener.pause();
-      }
+    // In the background it may have missed changes and lost the connections it kept open.
+    onAppOpened(() {
+      GetIt.instance<JellyfinApiHelper>().renewConnections();
+      unawaited(_followNetwork());
     });
   }
+
+  static final _networks = NetworkChanges();
 
   @override
   int build() {
@@ -81,16 +88,38 @@ class AutoOffline extends _$AutoOffline {
   }
 }
 
-Future<void> _onConnectivityChange(List<ConnectivityResult>? connections) async {
-  _networkAutomationLogger.info(
-    "Network Change: ${connections?.map((element) => element.toString()).join(", ") ?? "None (likely a manual function call)"}",
-  );
-  connections ??= await Connectivity().checkConnectivity();
-  final [offlineModeActive, baseUrlChanged] = await Future.wait([_setOfflineMode(connections), changeTargetUrl()]);
-  if (baseUrlChanged) {
-    _reconnectPlayOnService(connections);
+/// Tells a change to another network from the many reports about the same one.
+@visibleForTesting
+class NetworkChanges {
+  Set<ConnectivityResult>? _last;
+
+  /// Whether [connections] are others than the last ones. The first ones aren't: nothing was connected before them.
+  bool isNew(List<ConnectivityResult> connections) {
+    final last = _last;
+    _last = connections.toSet();
+    return last != null && !setEquals(last, _last) && !connections.contains(ConnectivityResult.none);
   }
-  _notifyOfPausedDownloads(connections);
+}
+
+/// Has offline mode, the server's address and what depends on them fit the network, which just [changed] if given.
+Future<void> _followNetwork([List<ConnectivityResult>? changed]) async {
+  if (GetIt.instance<ProviderContainer>().read(autoOfflineProvider) == 0) return;
+  try {
+    // Not waited for by the rest: it can take minutes to be sure.
+    unawaited(_followOfflineMode(changed));
+    if (await changeTargetUrl()) await GetIt.instance<PlayOnService>().reconnect();
+  } catch (e) {
+    _networkAutomationLogger.warning("Couldn't follow the network: $e", e);
+  }
+}
+
+Future<void> _followOfflineMode(List<ConnectivityResult>? changed) async {
+  try {
+    await autoOfflineSwitch.check();
+    if (changed != null) _notifyOfPausedDownloads(changed);
+  } catch (e) {
+    _networkAutomationLogger.warning("Couldn't check for offline mode: $e", e);
+  }
 }
 
 bool featureEnabled() {
@@ -99,52 +128,31 @@ bool featureEnabled() {
 }
 
 /// Sets the offline mode based on the current connectivity and user settings
-Future<bool> _setOfflineMode(List<ConnectivityResult> connections) async {
-  if (!featureEnabled()) {
-    return FinampSettingsHelper.finampSettings.isOffline;
-  }
-
-  bool state1 = await _shouldBeOffline(connections);
-
-  // this prevents an issue on ios (and mac?) where the
-  // listener gets called even though it shouldn't.
-  // The wait also acts as an timeout so offline mode is less
-  // likely to engage when it doesn't need to and this helps
-  // with queue reloading
-  autoOfflineStatusStream.add(++activeDelayCounter);
-  await Future.delayed(Duration(seconds: 7), () => {});
-  autoOfflineStatusStream.add(--activeDelayCounter);
-
-  // Return Early to prevent another Connectivity check
-  if (!featureEnabled()) {
-    return FinampSettingsHelper.finampSettings.isOffline;
-  }
-  connections = await Connectivity().checkConnectivity();
-  bool state2 = await _shouldBeOffline(connections);
-
-  // skip if state changed during the delay because the function should be triggered by the change again
-  // skip if target state is already the active offline-mode state to prevent unessesary snackbar messages
-  // check if feature is enabled was already done after the delay
-  if (state1 != state2 || FinampSettingsHelper.finampSettings.isOffline == state2) {
-    return FinampSettingsHelper.finampSettings.isOffline;
-  }
-
-  GlobalSnackbar.message(
-    (context) => AppLocalizations.of(context)!.autoOfflineNotification(state2 ? "enabled" : "disabled"),
-  );
-
-  _autoOfflineLogger.info("Automatically ${state2 ? "Enabled" : "Disabled"} Offline Mode");
-
-  FinampSetters.setIsOffline(state2);
-  return state2;
-}
+@visibleForTesting
+final autoOfflineSwitch = AutoOfflineSwitch(
+  enabled: featureEnabled,
+  wanted: () async => _shouldBeOffline(await Connectivity().checkConnectivity()),
+  isOffline: () => FinampSettingsHelper.finampSettings.isOffline,
+  set: (offline) {
+    GlobalSnackbar.message(
+      (context) => AppLocalizations.of(context)!.autoOfflineNotification(offline ? "enabled" : "disabled"),
+    );
+    _autoOfflineLogger.info("Automatically ${offline ? "Enabled" : "Disabled"} Offline Mode");
+    FinampSetters.setIsOffline(offline);
+  },
+  cutOff: () => (Platform.isAndroid || Platform.isIOS) && !isAppOnScreen(WidgetsBinding.instance.lifecycleState),
+  streaming: () {
+    final player = GetIt.instance<MusicPlayerBackgroundTask>();
+    return player.playbackState.value.playing && player.mediaItem.valueOrNull?.extras?['downloadedTrackPath'] == null;
+  },
+  onWaiting: (waiting) => autoOfflineStatusStream.add(waiting ? ++activeDelayCounter : --activeDelayCounter),
+);
 
 Future<bool> _shouldBeOffline(List<ConnectivityResult> connections) async {
   switch (FinampSettingsHelper.finampSettings.autoOffline) {
     case AutoOfflineOption.disconnected:
-      return !connections.contains(ConnectivityResult.mobile) &&
-          !connections.contains(ConnectivityResult.ethernet) &&
-          !connections.contains(ConnectivityResult.wifi);
+      // A VPN stays up without a network underneath, where it leads nowhere.
+      return connections.every((it) => it == ConnectivityResult.none || it == ConnectivityResult.vpn);
     case AutoOfflineOption.network:
       return !connections.contains(ConnectivityResult.ethernet) && !connections.contains(ConnectivityResult.wifi);
     case AutoOfflineOption.unreachable:
@@ -207,14 +215,5 @@ void _notifyOfPausedDownloads(List<ConnectivityResult> connections) async {
     if (_getDownloads() == 0) return;
 
     GlobalSnackbar.message((context) => AppLocalizations.of(context)!.downloadPaused);
-  }
-}
-
-void _reconnectPlayOnService(List<ConnectivityResult> connections) async {
-  final playOnService = GetIt.instance<PlayOnService>();
-
-  playOnService.closeListener();
-  if (!connections.contains(ConnectivityResult.none)) {
-    await playOnService.startListener();
   }
 }

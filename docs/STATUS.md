@@ -13,7 +13,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 - **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.106). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,724 tests on 2026-12-30). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,805 tests on 2026-12-30). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -38,6 +38,30 @@ Not done yet:
 - Tugtainer's settings haven't been checked. They're in its main instance, which needs a login. Since 7 November its agent has only listed containers and inspected images, never updated one. With Jellyfin pinned, this only matters for the other containers.
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
+
+## 1.6.107 (not released): Home opens at once, and fixes for lost connections
+
+Built on 2026-12-30, from what the phone's logs showed: Home's lists took 1.4–7.7 s to appear, and on three days all of them failed at once and stayed failed; about 20 requests were cut off around a switch between Wi-Fi and mobile data.
+
+1. **Home opens with what it showed last** (`home_cache.dart`, `PagedContent` in `music_screen_provider.dart`) and swaps in the new lists when they're there.
+   - Saved in `home.json` in the cache folder, for the user logged in only: at most 20 lists of 25 and 60 single items. Favorites and play counts are left out, as old ones would look current. Only used online.
+   - A list in random order opens with a selection fetched the time before, so it doesn't change under the finger; the next one is fetched meanwhile. Pulling down still gives a new one. A playlist or artist in random order isn't shown from last time while it loads, as it would be shuffled under the finger; only when the server is out of reach.
+   - Playing a list that's still being refreshed waits for the new one. If the server is out of reach, only what's shown is played: later pages may not follow on from it.
+   - The songs shown in the saved queues were asked for one by one at every start (about 10 requests); now once a day. The library is no longer asked for before each list.
+   - **What failed loads again by itself** (`self_repair.dart`): after 5 s, 10 s, up to every minute, and at once when a network comes back or the app is opened. Only for a lost connection or a server error (5xx), and only while someone looks at it. A provider gets this by wrapping its request in `retryOnceConnected`.
+2. **Automatic offline mode really starts with the app** (`auto_offline_switch.dart`, `AutoOffline.startWatching`). It only started once its setting was changed, so for most people never; that also goes for preferring the local address.
+   - Offline after 7 s without a network, after 5 minutes while a song from the server plays (as long as playback waits), and not when Android only cuts off the app in the background. Online again after 2 s. A gap has to last by itself: two short ones don't add up.
+   - "Opened again" is `onAppOpened` (`app_opened.dart`), not Flutter's `onShow`: that one isn't called after the app was swiped away while music played.
+   - Switching by hand still pauses it. The coloured row under the Offline mode switch in the side menu turns it on again.
+3. **New connections after a change of network** (`renewable_client.dart`), and a cut-off request that only reads is sent once more. The old connections aren't closed by hand, as that also cuts off those still being made; they get 2 minutes for what's under way. A lost connection is told in a sentence instead of the raw error.
+4. **"Download again"** in the menu of downloaded songs, albums, artists, playlists and genres. Asks first above 500 MB. The old files go first, so it doesn't start unless Jellyfin answers, nor on mobile data when downloads wait for Wi-Fi. It waits for a sync under way to end, as a sync looks at nothing twice, and then checks the server and Wi-Fi again. If the app is closed during that wait, the request is forgotten and everything stays as it was. A song in the queue whose file is gone is streamed instead of skipped: the queue is reloaded once (`isFileMissing` in `playback_recovery.dart`).
+5. **Four small fixes:** Shuffle all offline could queue one song too many, a genre could be shown twice, artists were listed by name instead of in the album's order, and an error when a car starts the app.
+
+Reviews: Codex found 6 problems and an independent agent 8, of which 2 were the same (a random playlist jumping on Home, and "Download again" during a sync). The most serious one: "Download again" on a playlist deleted its songs while Jellyfin was out of reach. All were checked against the code and fixed, each with a test. The recheck found one more of that kind (the server or Wi-Fi gone while it waited for a sync) and some small ones, fixed too. In the last check neither found anything open.
+
+Left as it is: with a downloaded song playing and streamed ones after it, a gap of 7 s already counts, and with "reload queue automatically" on (it's off by default) the streamed songs then leave the queue.
+
+To check on a phone: open Home on a slow connection; swipe the app away while music plays and open it again; switch off all networks for ten seconds with Home open, and again while a streamed song plays; "Download again" on an album that's playing.
 
 ## 1.6.106: plays without a signal, and small fixes (2026-12-30)
 

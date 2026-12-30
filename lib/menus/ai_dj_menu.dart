@@ -10,6 +10,7 @@ import 'package:finamp/screens/dj_voice_settings_screen.dart';
 import 'package:finamp/services/ai_dj_service.dart';
 import 'package:finamp/services/radio_tuning.dart';
 import 'package:finamp/services/ai_service.dart';
+import 'package:finamp/services/network_status.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -79,7 +80,7 @@ class _AiDjMenuState extends State<_AiDjMenu> {
       GlobalSnackbar.message((context) => context.l10n.aiDjNowPlaying(name), isConfirmation: true);
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
-      GlobalSnackbar.message((_) => e.toString());
+      GlobalSnackbar.message((context) => NetworkStatus.describe(e, context.l10n));
     } finally {
       if (mounted) setState(() => _creating = false);
     }

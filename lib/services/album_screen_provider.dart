@@ -11,6 +11,7 @@ import 'downloads_service.dart';
 import 'finamp_settings_helper.dart';
 import 'jellyfin_api_helper.dart';
 import 'music_screen_provider.dart';
+import 'self_repair.dart';
 
 part 'album_screen_provider.g.dart';
 
@@ -28,10 +29,13 @@ Future<(List<BaseItemDto>, List<BaseItemDto>)> getAlbumOrPlaylistTracks(Ref ref,
     playableTracks = await downloadsService.getCollectionTracks(parent, playable: true);
   } else {
     allTracks =
-        await jellyfinApiHelper.getItems(
-          parentItem: parent,
-          sortBy: SortBy.inAlbumOrPlaylist.jellyfinName(ContentType.tracks),
-          includeItemTypes: "Audio",
+        await retryOnceConnected(
+          ref,
+          () => jellyfinApiHelper.getItems(
+            parentItem: parent,
+            sortBy: SortBy.inAlbumOrPlaylist.jellyfinName(ContentType.tracks),
+            includeItemTypes: "Audio",
+          ),
         ) ??
         [];
     playableTracks = allTracks;

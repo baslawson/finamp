@@ -16,9 +16,11 @@ import 'album_screen_provider.dart';
 import 'artist_content_provider.dart';
 import 'finamp_settings_helper.dart';
 import 'finamp_user_helper.dart';
+import 'home_cache.dart';
 import 'item_by_id_provider.dart';
 import 'jellyfin_api_helper.dart';
 import 'music_screen_provider.dart';
+import 'self_repair.dart';
 
 part 'music_providers.g.dart';
 
@@ -89,7 +91,7 @@ Future<FinampDisplayable<FinampPlayable>> resolveSection(Ref ref, HomeScreenSect
         sortConfig: resolvedSort,
       );
     case CollectionHomeSection collectionSection:
-      final item = await ref.watch(itemByIdProvider(collectionSection.itemId).future);
+      final item = await _sectionItem(ref, collectionSection.itemId);
       // TODO better source
       if (item == null) {
         // TODO should we be throwing?  Or returning null?
@@ -162,6 +164,21 @@ Future<FinampDisplayable<FinampPlayable>> resolveSection(Ref ref, HomeScreenSect
       );
       return LatestQueues(sortConfig: ResolvedSortConfig.skipResolving(section.sortConfig), source: source);
   }
+}
+
+/// The item a section of Home is about: the one saved from last time until it's been fetched, if it can be.
+Future<BaseItemDto?> _sectionItem(Ref ref, BaseItemId id) async {
+  final live = ref.watch(itemByIdProvider(id));
+  if (!ref.watch(finampSettingsProvider.isOffline)) {
+    final cache = await ref.watch(homeCacheProvider.future);
+    if (live.valueOrNull case final item?) {
+      cache.saveItem(item);
+      return item;
+    }
+    final saved = cache.item(id)?.item;
+    if (saved != null && (!live.hasError || SelfRepair.canPass(live.error))) return saved;
+  }
+  return ref.watch(itemByIdProvider(id).future);
 }
 
 /// How an artist's albums are sorted, for their tracks. One for all, as [resolveSortProvider] keeps one for each

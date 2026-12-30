@@ -167,6 +167,11 @@ class Queue extends Fake implements QueueService {
   final MusicPlayerBackgroundTask Function() player;
   @override
   Future<void> duringPlayerReload(int initialIndex, Future<void> Function() reload) => reload();
+
+  /// Makes the queue afresh, as after what's downloaded changed.
+  Future<void> Function() reload = () async {};
+  @override
+  Future<void> reloadQueue({bool archiveQueue = false}) => reload();
   @override
   FinampQueueItem? getCurrentTrack() => player().sequenceState.currentSource?.tag as FinampQueueItem?;
   @override

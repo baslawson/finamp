@@ -5740,5 +5740,11 @@
     "settingsBackupWrongPassword": "Wrong password, or the file is damaged",
     "settingsBackupNewerVersion": "This backup is from a newer version of Finamp+. Update the app first.",
     "settingsBackupUnreadable": "This backup can't be read",
-    "settingsBackupTooLarge": "There's too much to save in one backup. Removing some DJ jingles would help."
+    "settingsBackupTooLarge": "There's too much to save in one backup. Removing some DJ jingles would help.",
+    "connectionFailed": "Couldn't connect. Check your internet connection and try again.",
+    "redownloadItem": "Download again",
+    "redownloadQueued": "Downloading again",
+    "redownloadNeedsWifi": "Downloads are set to wait for Wi-Fi. Try again once you're connected to it.",
+    "redownloadConfirmation": "Download these files again? That's {size}. The ones you have now are replaced.",
+    "@redownloadConfirmation": {"placeholders": {"size": {"type": "String"}}}
 }

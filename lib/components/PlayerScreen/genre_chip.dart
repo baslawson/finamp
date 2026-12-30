@@ -82,6 +82,19 @@ class GenreChips extends ConsumerWidget {
   final SortAndFilterConfiguration? sortConfig;
   final SortAndFilterController? sortConfigController;
 
+  /// What tells a genre from the others: one without an id (just added, not read back yet) its name.
+  static Object? _identity(NameLongIdPair genre) => genre.id.raw.isEmpty ? genre.name : genre.id;
+
+  /// Each genre once: Jellyfin can list one twice for a song.
+  @visibleForTesting
+  static List<NameLongIdPair> distinct(List<NameLongIdPair> genres) {
+    final seen = <Object?>{};
+    return [
+      for (final genre in genres)
+        if (seen.add(_identity(genre))) genre,
+    ];
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final activeGenreFilter = sortConfig?.filters.firstWhereOrNull(
@@ -103,10 +116,9 @@ class GenreChips extends ConsumerWidget {
                 onRemove: () => sortConfigController!.updateGenreFilter(null),
                 showPlainName: true,
               ),
-            ...genres.where((g) => g.id != activeGenreFilter?.extraBaseItem.id).map((genre) {
+            ...distinct(genres).where((g) => g.id != activeGenreFilter?.extraBaseItem.id).map((genre) {
               return GenreChip(
-                // One without an id (just added, not read back yet) by its name.
-                key: ValueKey<Object?>(genre.id.raw.isEmpty ? genre.name : genre.id),
+                key: ValueKey<Object?>(_identity(genre)),
                 backgroundColor: backgroundColor,
                 color: color,
                 parentType: parentType,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'dart:ui';
 
@@ -6,6 +7,7 @@ import 'package:finamp/components/AlbumScreen/download_button.dart';
 import 'package:finamp/components/Buttons/cta_small.dart';
 import 'package:finamp/components/HomeScreen/home_screen_quick_action_button.dart';
 import 'package:finamp/components/HomeScreen/quick_action_editor.dart';
+import 'package:finamp/components/HomeScreen/quick_action_layout.dart';
 import 'package:finamp/components/MusicScreen/item_card.dart';
 import 'package:finamp/components/MusicScreen/item_wrapper.dart';
 import 'package:finamp/components/MusicScreen/music_screen_tab_view.dart';
@@ -18,9 +20,12 @@ import 'package:finamp/models/music_models.dart';
 import 'package:finamp/screens/home_screen_settings_screen.dart';
 import 'package:finamp/screens/music_screen.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
+import 'package:finamp/services/item_by_id_provider.dart';
 import 'package:finamp/services/music_screen_provider.dart';
+import 'package:finamp/services/network_status.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/quick_actions_service.dart';
+import 'package:finamp/services/self_repair.dart';
 import 'package:finamp/utils/platform_helper.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -50,12 +55,25 @@ class _HomeScreenContentState extends ConsumerState<HomeScreenContent>
   @override
   bool get wantKeepAlive => true;
 
-  void _refresh() async {
-    for (var section in ref.watch(finampSettingsProvider.homeScreenConfiguration).sections) {
-      final displayable = await ref.watch(resolveSectionProvider(section).future);
-      ref.read(pagedContentProvider(displayable).notifier).refresh(byHand: true);
+  void _refresh() {
+    SelfRepair.instance.retryNow();
+    for (final section in ref.read(finampSettingsProvider.homeScreenConfiguration).sections) {
+      unawaited(_refreshSection(section));
     }
     ref.invalidate(UserInfoProviders.userInfoProvider);
+  }
+
+  Future<void> _refreshSection(HomeScreenSectionConfiguration section) async {
+    try {
+      final displayable = await ref.read(resolveSectionProvider(section).future);
+      if (mounted) ref.read(pagedContentProvider(displayable).notifier).refresh(byHand: true);
+    } catch (e) {
+      // Kept as it is otherwise, for as long as the app runs.
+      _homeScreenLogger.failure("Couldn't refresh a section, resolving it again: $e", e);
+      if (!mounted) return;
+      if (section.base case final CollectionHomeSection base) ref.invalidate(itemByIdProvider(base.itemId));
+      ref.invalidate(resolveSectionProvider(section));
+    }
   }
 
   @override
@@ -74,8 +92,7 @@ class _HomeScreenContentState extends ConsumerState<HomeScreenContent>
               final viewPadding = MediaQuery.paddingOf(context);
               final usableWidth = constraints.crossAxisExtent - viewPadding.left - viewPadding.right;
               // center action buttons
-              // Mandatory padding should be enough to clear scrollbar
-              final horizontalPadding = max(0, (usableWidth - maxWidth) / 2) + 14.0;
+              final horizontalPadding = quickActionsHorizontalPadding(usableWidth: usableWidth, maxWidth: maxWidth);
               final configuredQuickActions = ref.watch(finampSettingsProvider.homeScreenConfiguration).actions;
               return SliverPadding(
                 padding: EdgeInsets.only(
@@ -92,37 +109,19 @@ class _HomeScreenContentState extends ConsumerState<HomeScreenContent>
                     crossAxisAlignment: WrapCrossAlignment.start,
                     children: configuredQuickActions.indexed.map((indexedAction) {
                       final (index, action) = indexedAction;
-                      //!!! custom adaptive grid
-                      // calculate button width based on available space and number of actions per row
-                      final double quickActionsWidth = min(
-                        usableWidth - horizontalPadding - horizontalPadding,
-                        maxWidth,
+                      final button = quickActionLayout(
+                        usableWidth: usableWidth,
+                        maxWidth: maxWidth,
+                        count: configuredQuickActions.length,
+                        index: index,
                       );
-                      double verticalButtonWidth = (quickActionsWidth / 3) - 2 * (5.0);
-                      double horizontalButtonWidth = (quickActionsWidth / 2) - 1 * (8.0);
-                      double singleButtonWidth = quickActionsWidth;
-                      double buttonWidth;
-                      // always fill each row completely
-                      if (configuredQuickActions.length == 1) {
-                        buttonWidth = singleButtonWidth;
-                      } else if (configuredQuickActions.length % 3 == 0) {
-                        buttonWidth = verticalButtonWidth;
-                      } else if (configuredQuickActions.length == 4) {
-                        buttonWidth = horizontalButtonWidth;
-                      } else if ((configuredQuickActions.length % 3 == 1 &&
-                              configuredQuickActions.length - index <= 4) ||
-                          (configuredQuickActions.length % 3 == 2 && configuredQuickActions.length - index < 3)) {
-                        buttonWidth = horizontalButtonWidth;
-                      } else {
-                        buttonWidth = verticalButtonWidth;
-                      }
                       //TODO possibly use CustomMultiChildLayout instead of Wrap to allow actions to stretch in height to fill each row, in case of multi-line actions
                       return HomeScreenQuickActionButton(
-                        width: buttonWidth,
+                        width: button.width,
                         text: action.getTitle(context.l10n),
                         label: action.action.getDescription(context),
                         icon: action.action.getIcon(),
-                        vertical: buttonWidth == verticalButtonWidth,
+                        vertical: button.vertical,
                         onPressed: () async => QuickActionsService.handleAction(action, context),
                         onSecondaryPressed: () => editQuickAction(context, index),
                       );
@@ -295,10 +294,11 @@ class HomeScreenSectionContent extends ConsumerWidget {
     bool isOffline = ref.watch(finampSettingsProvider.isOffline);
 
     final asyncDisplayable = ref.watch(resolveSectionProvider(sectionInfo));
-    if (asyncDisplayable.isLoading) {
+    // One that's only being resolved again, as when its saved item is replaced, stays on show.
+    if (asyncDisplayable.isLoading && (asyncDisplayable.hasError || !asyncDisplayable.hasValue)) {
       return _buildHorizontalSkeletonLoader(ref);
     } else if (asyncDisplayable.hasError) {
-      _homeScreenLogger.severe("Error resolving library: ${asyncDisplayable.error}", asyncDisplayable.error);
+      _homeScreenLogger.failure("Error resolving library: ${asyncDisplayable.error}", asyncDisplayable.error!);
       return Center(child: Text(context.l10n.failedToLoadSection, maxLines: 1));
     } else if (asyncDisplayable.value == null) {
       return isOffline
@@ -307,7 +307,8 @@ class HomeScreenSectionContent extends ConsumerWidget {
     }
     final displayable = asyncDisplayable.value!;
     if (displayable is UnavailableHomeSectionPlayable) {
-      assert(isOffline);
+      // Online again, and about to be resolved again.
+      if (!isOffline) return _buildHorizontalSkeletonLoader(ref);
       return Center(child: Text(context.l10n.notAvailableInOfflineMode, maxLines: 1));
     }
 
@@ -317,7 +318,7 @@ class HomeScreenSectionContent extends ConsumerWidget {
       if (pageState.isLoading) {
         return _buildHorizontalSkeletonLoader(ref);
       } else if (pageState.error != null) {
-        _homeScreenLogger.severe("Error loading items: ${pageState.error}", pageState.error);
+        _homeScreenLogger.failure("Error loading items: ${pageState.error}", pageState.error as Object);
         return Row(
           mainAxisAlignment: MainAxisAlignment.center,
           spacing: 30,

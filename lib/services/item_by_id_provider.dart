@@ -4,6 +4,7 @@ import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/downloads_service.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
+import 'package:finamp/services/self_repair.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:get_it/get_it.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -27,7 +28,7 @@ Future<BaseItemDto?> itemById(Ref ref, BaseItemId baseItemId) async {
       baseItem = (await downloadsService.getCollectionInfo(id: baseItemId))?.baseItem;
       baseItem ??= (await downloadsService.getTrackInfo(id: baseItemId))?.baseItem;
     } else {
-      baseItem = await jellyfinApiHelper.getItemById(baseItemId);
+      baseItem = await retryOnceConnected(ref, () => jellyfinApiHelper.getItemById(baseItemId));
     }
 
     return baseItem;

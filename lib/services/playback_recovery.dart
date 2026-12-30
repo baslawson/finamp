@@ -266,6 +266,10 @@ Future<Object?> loadEntry({
 bool isDecoderFailure(Object error) =>
     error is PlayerException && (error.message?.contains('ERROR_CODE_DECODING_FAILED') ?? false);
 
+/// Whether [error] is a downloaded song's file not being there.
+bool isFileMissing(Object error) =>
+    error is PlayerException && (error.message?.contains('ERROR_CODE_IO_FILE_NOT_FOUND') ?? false);
+
 /// A track gets one more try after a decoder failure; failing again within [window], it's taken to be damaged.
 class DecoderRetries {
   DecoderRetries({this.window = const Duration(minutes: 1)});

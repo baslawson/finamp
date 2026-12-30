@@ -19,6 +19,7 @@ import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/services/feedback_helper.dart';
 import 'package:finamp/services/music_player_background_task.dart';
+import 'package:finamp/services/network_status.dart';
 import 'package:finamp/services/progress_state_stream.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -864,7 +865,7 @@ class _TranslateLyricsButton extends ConsumerWidget {
       ref.listen(lyricsTranslationProvider(request), (_, next) {
         if (!next.hasError) return;
         // Turn translation off again and let the next tap retry.
-        GlobalSnackbar.message((_) => next.error.toString());
+        GlobalSnackbar.message((context) => NetworkStatus.describe(next.error!, context.l10n));
         ref.read(lyricsTranslationEnabledProvider.notifier).state = false;
         LyricsTranslationService.setEnabled(false).ignore();
         ref.invalidate(lyricsTranslationProvider(request));

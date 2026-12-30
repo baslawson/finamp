@@ -9,6 +9,7 @@ import 'package:finamp/menus/components/menuEntries/menu_entry.dart';
 import 'package:finamp/menus/components/menuEntries/view_logs_menu_entry.dart';
 import 'package:finamp/menus/components/menu_item_info_header.dart';
 import 'package:finamp/services/feedback_helper.dart';
+import 'package:finamp/services/network_status.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_sticky_header/flutter_sticky_header.dart';
@@ -210,6 +211,9 @@ class GlobalSnackbar {
       _activeErrorKeys.add(dedupKey); // add to active keys
     }
 
+    // Says it all, where the error itself is a line of technical detail.
+    final connectionFailed = event is! Response && NetworkStatus.isNetworkFailure(event as Object?);
+
     // give immediate feedback that something went wrong
     FeedbackHelper.feedback(FeedbackType.warning);
     final controller = scaffoldState!.showSnackBar(
@@ -225,24 +229,30 @@ class GlobalSnackbar {
               showSnackbarOptionsMenu(context);
             }
           },
-          child: Text(AppLocalizations.of(context)!.anErrorHasOccured),
-        ),
-        action: SnackBarAction(
-          label: MaterialLocalizations.of(context).moreButtonTooltip,
-          onPressed: () => showDialog<void>(
-            context: context,
-            builder: (context) => AlertDialog(
-              title: Text(AppLocalizations.of(context)!.error),
-              content: Text(errorText),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(context).maybePop(),
-                  child: Text(MaterialLocalizations.of(context).closeButtonLabel),
-                ),
-              ],
-            ),
+          child: Text(
+            connectionFailed
+                ? AppLocalizations.of(context)!.connectionFailed
+                : AppLocalizations.of(context)!.anErrorHasOccured,
           ),
         ),
+        action: connectionFailed
+            ? null
+            : SnackBarAction(
+                label: MaterialLocalizations.of(context).moreButtonTooltip,
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: Text(AppLocalizations.of(context)!.error),
+                    content: Text(errorText),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        child: Text(MaterialLocalizations.of(context).closeButtonLabel),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
         duration: const Duration(seconds: 4),
         persist: false,
       ),

@@ -737,6 +737,62 @@ class DownloadsService {
     }
   }
 
+  /// Downloads every file of [stub] and what's in it again, replacing the ones there are. [stillPossible] is asked if it
+  /// had to wait first: if not, everything stays as it is.
+  Future<void> redownload(DownloadStub stub, {required Future<bool> Function() stillPossible}) async {
+    final files = await filesOf(stub.isarId);
+    // A sync looks at nothing twice, so what one under way has had already would be left as it is. Nothing is waited
+    // for between this and starting the new one.
+    fullSpeedSync = true;
+    while (syncBuffer.isRunning) {
+      await syncBuffer.executeSyncs();
+      if (!await stillPossible()) return;
+    }
+    _downloadsLogger.info("Downloading ${files.length} files of ${stub.name} again.");
+    _isar.writeTxnSync(() {
+      final items = _isar.downloadItems
+          .getAllSync(files)
+          .nonNulls
+          .where((item) => item.state != DownloadItemState.notDownloaded)
+          .toList();
+      // Written together, without working out the state of what they're in for each one, as that takes minutes for a
+      // long playlist. It's worked out as each file goes.
+      for (final item in items) {
+        downloadStatuses[item.state] = downloadStatuses[item.state]! - 1;
+        item.state = item.state.isComplete
+            ? DownloadItemState.needsRedownloadComplete
+            : DownloadItemState.needsRedownload;
+        downloadStatuses[item.state] = downloadStatuses[item.state]! + 1;
+      }
+      _isar.downloadItems.putAllSync(items, saveLinks: false);
+      // Without a library, so each stays in the one it's in.
+      syncBuffer.addAll(items.map((item) => item.isarId), [], null);
+    });
+    _downloadStatusesStreamController.add(downloadStatuses);
+    await resync(stub, null);
+  }
+
+  /// The ids of everything with a file that [isarId] needs downloaded, itself included, and of the songs in it: an
+  /// album or playlist also counts as downloaded if those all are for something else. Read a little at a time, as a long
+  /// playlist is a lot.
+  @visibleForTesting
+  Future<List<int>> filesOf(int isarId) async {
+    final files = <int>[], seen = {isarId};
+    final pending = [isarId];
+    while (pending.isNotEmpty) {
+      final item = await _isar.downloadItems.get(pending.removeLast());
+      if (item == null) continue;
+      if (item.type.hasFiles) files.add(item.isarId);
+      pending.addAll((await item.requires.filter().isarIdProperty().findAll()).where(seen.add));
+      if (item.isarId == isarId &&
+          (item.baseItemType == BaseItemDtoType.album || item.baseItemType == BaseItemDtoType.playlist)) {
+        final songs = item.info.filter().typeEqualTo(DownloadItemType.track);
+        pending.addAll((await songs.isarIdProperty().findAll()).where(seen.add));
+      }
+    }
+    return files;
+  }
+
   /// Re-syncs every download node.
   Future<void> resyncAll({bool forceSync = false}) => resync(_anchor, null, forceSync: forceSync);
 

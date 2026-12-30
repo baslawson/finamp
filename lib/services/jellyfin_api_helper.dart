@@ -9,6 +9,7 @@ import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/services/client_certificate_installer.dart';
 import 'package:finamp/services/finamp_logs_helper.dart';
 import 'package:finamp/services/http_aggregate_logging_interceptor.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -84,6 +85,14 @@ class JellyfinApiHelper {
 
   SendPort? _workerIsolatePort;
 
+  static const _renewConnections = "renew connections";
+
+  /// The phone changed networks: the connections kept open to the server no longer work.
+  void renewConnections() {
+    jellyfinApi.renewConnections();
+    _workerIsolatePort?.send(_renewConnections);
+  }
+
   /// This should only be run in a worker isolate
   /// Sets up singletons and listens for work.
   static Future<void> _processRequestsBackground(
@@ -135,6 +144,7 @@ class JellyfinApiHelper {
     );
     // Requests run concurrently, so a slow request doesn't hold up the ones queued behind it.
     requestPort.listen((request) async {
+      if (request == _renewConnections) return backgroundApi.renewConnections();
       var (func, outputPort) = request as (Future<dynamic> Function(jellyfin_api.JellyfinApi), SendPort);
       try {
         var output = await func(backgroundApi);
@@ -1201,13 +1211,18 @@ class JellyfinApiHelper {
     return await _pingSpecificServer(user.publicAddress);
   }
 
+  /// Whether a ping was answered by Jellyfin: a Wi-Fi's login page answers too, but not with this.
+  @visibleForTesting
+  static bool isJellyfin(Response<dynamic> response) =>
+      response.statusCode == 200 && response.bodyString.contains("IsInNetwork");
+
   Future<bool> pingActiveServer() async {
     try {
       Response<dynamic>? response = await jellyfinApi
           .pingServer()
           .then((e) => e as Response<dynamic>?)
           .timeout(Duration(seconds: 3));
-      return response?.statusCode == 200;
+      return response != null && isJellyfin(response);
     } catch (e) {
       _jellyfinApiHelperLogger.failure(e, e);
       return false;

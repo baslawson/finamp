@@ -1276,6 +1276,12 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
   bool _skippingUnplayable = false;
   final _lastPlayed = LastPlayed();
   final _decoderRetries = DecoderRetries();
+
+  /// The same for a song whose file is gone, by the song: its place in the queue gets another id.
+  final _missingFileRetries = DecoderRetries();
+
+  /// The last error while it was already dealing with one.
+  Object? _errorMeanwhile;
   final _savedQueueResume = SavedQueueResume();
   @visibleForTesting
   static ConnectionWait Function() connectionWait = ConnectionWait.new;
@@ -1378,12 +1384,20 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
   /// the next one instead, unless several fail in a row (then something bigger is wrong, like the connection).
   Future<void> _skipUnplayable(Object error) async {
     // The same failure can be reported both as a player error and as a stream error.
-    if (_skippingUnplayable) return;
+    if (_skippingUnplayable) {
+      _errorMeanwhile = error;
+      return;
+    }
     try {
       await _recoverFrom(error);
     } finally {
       _noLongerLost();
     }
+  }
+
+  static bool _isFileGone(FinampQueueItem item) {
+    final path = item.item.extras?["downloadedTrackPath"] as String?;
+    return path != null && !File(path).existsSync();
   }
 
   Future<void> _recoverFrom(Object error) async {
@@ -1419,6 +1433,25 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       } finally {
         _skippingUnplayable = false;
       }
+    }
+    // The queue still has the file a song had when it was put in, which goes when it's downloaded again.
+    if (current is FinampQueueItem &&
+        (isFileMissing(error) || _isFileGone(current)) &&
+        !FinampSettingsHelper.finampSettings.isOffline &&
+        _missingFileRetries.allow(current.baseItemId.raw, DateTime.now())) {
+      _audioServiceBackgroundTaskLogger.info("The current track's file is gone, reloading the queue to stream it");
+      _skippingUnplayable = true;
+      _errorMeanwhile = null;
+      try {
+        await GetIt.instance<QueueService>().reloadQueue();
+      } catch (e) {
+        _audioServiceBackgroundTaskLogger.warning("Couldn't reload the queue: $e");
+      } finally {
+        _skippingUnplayable = false;
+      }
+      if (_player.processingState != ProcessingState.idle) return;
+      // No connection to stream it either: that's waited for. Only once, as a file is only looked at once a minute.
+      if (_errorMeanwhile case final next? when isConnectionFailure(next)) return _recoverFrom(next);
     }
     _audioServiceBackgroundTaskLogger.warning("Couldn't play current track, skipping it: $error");
     await _skipToNextPlayable();

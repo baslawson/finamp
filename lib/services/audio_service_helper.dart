@@ -5,6 +5,7 @@ import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/radio_service_helper.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
 
@@ -57,6 +58,10 @@ class AudioServiceHelper {
     }
   }
 
+  /// The first [count] of [items], or all of them if there aren't that many.
+  @visibleForTesting
+  static List<T> upTo<T>(int count, List<T> items) => items.length > count ? items.sublist(0, count) : items;
+
   Future<(List<BaseItemDto>, int)?> getShuffleAllTracks({
     required bool onlyShowFavorites,
     required BaseItemDto library,
@@ -76,10 +81,7 @@ class AudioServiceHelper {
       )).map((e) => e.baseItem!).toList();
       items.shuffle();
       final count = itemCount ?? FinampSettingsHelper.finampSettings.trackShuffleItemCount;
-      if (items.length - 1 > count) {
-        return (items.sublist(0, count), items.length);
-      }
-      return (items, items.length);
+      return (upTo(count, items), items.length);
     } else {
       // If online, get all audio items from the user's view
       final record = await _jellyfinApiHelper.getItemsWithTotalRecordCount(
