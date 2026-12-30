@@ -5,12 +5,12 @@ Working notes for this fork. This repository is public: no server addresses, acc
 ## Where things are
 
 - Branch `library-search`, pushed to the `fork` remote (`baslawson/finamp`). `origin` is upstream `jmshrv/finamp`.
-- Latest release: **1.6.106** (`e27943e7`), built from `6a307cc0`: plays without a signal sent afterwards, and small fixes. Before it, 1.6.105 (`d20afe77`): Settings and the side menu in groups.
+- Latest release: **1.6.107** (`7eafb207`), built from `47083559`: Home opens at once, and fixes for lost connections. Before it, 1.6.106 (`e27943e7`): plays without a signal sent afterwards, and small fixes.
 - Release steps:
   1. Commit the change. Its message body becomes the release notes, so write it for users.
   2. Commit the `pubspec.yaml` version bump as `Release X.Y.Z`, directly after it.
   3. Tag `vX.Y.Z` and push the branch and the tag. `release-plus.yml` tests, builds the signed APKs and publishes.
-- **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.106). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
+- **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.107). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
 - Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,805 tests on 2026-12-30). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
@@ -39,7 +39,7 @@ Not done yet:
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
 
-## 1.6.107 (not released): Home opens at once, and fixes for lost connections
+## 1.6.107: Home opens at once, and fixes for lost connections (2026-12-30)
 
 Built on 2026-12-30, from what the phone's logs showed: Home's lists took 1.4–7.7 s to appear, and on three days all of them failed at once and stayed failed; about 20 requests were cut off around a switch between Wi-Fi and mobile data.
 
@@ -180,6 +180,7 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 
 ## To check next
 
+- **1.6.107 on the phone:** swipe the app away while music plays and open it again; no network for ten seconds with Home open, and again while streaming; "Download again" on an album that's playing; the coloured row under Offline mode in the side menu (automatic offline mode may be paused).
 - **Backup & restore (1.6.103):** export on one phone and import on another; check the logins, keys and settings.
 - **The connection fix (1.6.104):** play a streamed song with the screen off and switch off Wi-Fi and mobile data for a minute. It should stay on the same song, keep its notification, and go on by itself. Also: Next twice quickly while waiting with shuffle on, pause and play while waiting, and a phone call while waiting.
 - **Smart Downloads (1.6.104):** turn it on and see the playlist appear.
