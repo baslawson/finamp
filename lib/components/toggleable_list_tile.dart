@@ -116,7 +116,7 @@ class ToggleableListTile extends ConsumerWidget {
                         FeedbackHelper.feedback(FeedbackType.heavy);
                       }
                     } catch (e) {
-                      GlobalSnackbar.error(e);
+                      GlobalSnackbar.actionFailed(e);
                     }
                   },
             contentPadding: EdgeInsets.zero,

@@ -244,7 +244,7 @@ class _AiSettingsState extends State<_AiSettings> {
       await AiService.setTextSettings(routing);
       if (mounted) widget.onChanged();
     } catch (error) {
-      GlobalSnackbar.error(error);
+      GlobalSnackbar.actionFailed(error);
     } finally {
       if (mounted) setState(() => _saving = false);
     }

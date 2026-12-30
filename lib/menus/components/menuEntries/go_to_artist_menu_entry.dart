@@ -37,7 +37,7 @@ class GoToArtistMenuEntry extends ConsumerWidget implements HideableMenuEntry {
               artist = await jellyfinApiHelper.getItemById(baseItem.artistItems!.first.id);
             }
           } catch (e) {
-            GlobalSnackbar.error(e);
+            GlobalSnackbar.actionFailed(e);
             return;
           }
           if (context.mounted) {

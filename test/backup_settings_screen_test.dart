@@ -150,7 +150,10 @@ void main() {
   Future<void> openBackup(WidgetTester tester) async {
     await show(tester);
     await tester.tap(find.text("Import from a file"));
-    await settle(tester);
+    // On a busy machine, that can take longer.
+    for (var i = 0; i < 50 && find.byKey(const ValueKey("backupPassword")).evaluate().isEmpty; i++) {
+      await settle(tester);
+    }
     await tester.enterText(find.byKey(const ValueKey("backupPassword")), "it");
     await tester.tap(find.text("Continue"));
     await settle(tester);

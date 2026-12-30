@@ -63,15 +63,16 @@ class _SmartPlaylistsScreenState extends State<SmartPlaylistsScreen> {
   }
 
   Future<void> _edit(SmartPlaylist? playlist) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (context) => SmartPlaylistEditorScreen(playlist: playlist)),
-    );
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (context) => SmartPlaylistEditorScreen(playlist: playlist)));
     await _load();
   }
 
   @override
   Widget build(BuildContext context) {
     final playlists = _playlists;
+    final user = GetIt.instance<FinampUserHelper>().currentUserId;
     return Scaffold(
       appBar: AppBar(title: Text(context.l10n.smartPlaylists)),
       floatingActionButton: FloatingActionButton.extended(
@@ -92,14 +93,14 @@ class _SmartPlaylistsScreenState extends State<SmartPlaylistsScreen> {
                   ),
                 for (final playlist in playlists)
                   ListTile(
-                    leading: Icon(playlist.playlistId == null ? TablerIcons.wand : TablerIcons.cloud_check),
+                    leading: Icon(playlist.isSyncedFor(user) ? TablerIcons.cloud_check : TablerIcons.wand),
                     title: Text(playlist.name),
                     subtitle: Text(
                       [
                         describeRules(context.l10n, playlist),
-                        playlist.playlistId == null
-                            ? context.l10n.smartPlaylistLocalOnly
-                            : context.l10n.smartPlaylistSynced,
+                        playlist.isSyncedFor(user)
+                            ? context.l10n.smartPlaylistSynced
+                            : context.l10n.smartPlaylistLocalOnly,
                       ].join("\n"),
                     ),
                     isThreeLine: true,
@@ -111,7 +112,7 @@ class _SmartPlaylistsScreenState extends State<SmartPlaylistsScreen> {
                         try {
                           await SmartPlaylistService.play(playlist);
                         } catch (e) {
-                          GlobalSnackbar.error(e);
+                          GlobalSnackbar.actionFailed(e);
                         }
                       },
                     ),
@@ -167,7 +168,9 @@ class _SmartPlaylistEditorScreenState extends State<SmartPlaylistEditorScreen> {
             sortBy: "SortName",
           ) ??
           [];
-      if (mounted) setState(() => _genres = genres.map((genre) => genre.name ?? "").where((name) => name.isNotEmpty).toList());
+      if (mounted) {
+        setState(() => _genres = genres.map((genre) => genre.name ?? "").where((name) => name.isNotEmpty).toList());
+      }
     } catch (e) {
       if (mounted) setState(() => _genres = []);
     }
@@ -186,8 +189,9 @@ class _SmartPlaylistEditorScreenState extends State<SmartPlaylistEditorScreen> {
       final tracks = await SmartPlaylistService.tracks(_playlist);
       if (mounted && run == _previewRun) setState(() => _preview = tracks);
     } catch (e) {
-      if (mounted && run == _previewRun) setState(() => _preview = []);
-      GlobalSnackbar.error(e);
+      if (!mounted || run != _previewRun) return;
+      setState(() => _preview = []);
+      GlobalSnackbar.actionFailed(e);
     }
   }
 
@@ -200,9 +204,9 @@ class _SmartPlaylistEditorScreenState extends State<SmartPlaylistEditorScreen> {
       await showDialog<void>(
         context: context,
         builder: (context) => ConfirmationPromptDialog(
-          promptText: _playlist.playlistId == null
-              ? context.l10n.smartPlaylistCreatePrompt(_playlist.name)
-              : context.l10n.smartPlaylistUpdatePrompt(_playlist.name),
+          promptText: _playlist.isSyncedFor(GetIt.instance<FinampUserHelper>().currentUserId)
+              ? context.l10n.smartPlaylistUpdatePrompt(_playlist.name)
+              : context.l10n.smartPlaylistCreatePrompt(_playlist.name),
           confirmButtonText: context.l10n.smartPlaylistSaveToJellyfin,
           onConfirmed: () => confirmed = true,
         ),
@@ -213,13 +217,15 @@ class _SmartPlaylistEditorScreenState extends State<SmartPlaylistEditorScreen> {
     try {
       if (sync) {
         final count = await SmartPlaylistService.sync(_playlist);
-        GlobalSnackbar.message((context) => context.l10n.smartPlaylistSaved(count), isConfirmation: true);
+        if (count != null) {
+          GlobalSnackbar.message((context) => context.l10n.smartPlaylistSaved(count), isConfirmation: true);
+        }
       } else {
         await SmartPlaylistService.save(_playlist);
       }
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -236,8 +242,12 @@ class _SmartPlaylistEditorScreenState extends State<SmartPlaylistEditorScreen> {
       ),
     );
     if (!confirmed) return;
-    await SmartPlaylistService.delete(_playlist);
-    if (mounted) Navigator.of(context).pop();
+    try {
+      await SmartPlaylistService.delete(_playlist);
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      GlobalSnackbar.actionFailed(e);
+    }
   }
 
   @override
@@ -253,7 +263,11 @@ class _SmartPlaylistEditorScreenState extends State<SmartPlaylistEditorScreen> {
         title: Text(widget.playlist == null ? l10n.smartPlaylistNew : l10n.smartPlaylistEdit),
         actions: [
           if (widget.playlist != null)
-            IconButton(tooltip: l10n.smartPlaylistDelete, onPressed: _delete, icon: const Icon(TablerIcons.trash)),
+            IconButton(
+              tooltip: l10n.smartPlaylistDelete,
+              onPressed: _busy ? null : _delete,
+              icon: const Icon(TablerIcons.trash),
+            ),
           IconButton(
             tooltip: l10n.smartPlaylistSaveRules,
             onPressed: _busy ? null : () => _save(sync: false),
@@ -396,7 +410,11 @@ class _SmartPlaylistEditorScreenState extends State<SmartPlaylistEditorScreen> {
                       ? null
                       : () async {
                           _playlist.name = _effectiveName;
-                          await SmartPlaylistService.play(_playlist, tracks: preview);
+                          try {
+                            await SmartPlaylistService.play(_playlist, tracks: preview);
+                          } catch (e) {
+                            GlobalSnackbar.actionFailed(e);
+                          }
                         },
                   icon: const Icon(TablerIcons.player_play),
                   label: Text(l10n.smartPlaylistPlay),

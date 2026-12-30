@@ -62,7 +62,7 @@ class PrepareKaraokeMenuEntry extends ConsumerWidget implements HideableMenuEntr
             isConfirmation: true,
           );
         } catch (error) {
-          GlobalSnackbar.error(error);
+          GlobalSnackbar.actionFailed(error);
         }
       },
     );

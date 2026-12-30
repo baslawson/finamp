@@ -183,7 +183,7 @@ class VoiceControlService {
       final result = await run(parse(spoken), messages: messages);
       if (result != null) GlobalSnackbar.message((_) => result, isConfirmation: true);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     }
   }
 

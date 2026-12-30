@@ -38,7 +38,7 @@ class MoreLikeThisMenuEntry extends ConsumerWidget implements HideableMenuEntry 
         } on AnalyzerException catch (e) {
           GlobalSnackbar.message((context) => e.message.contains("404") ? context.l10n.songNotAnalyzedYet : e.message);
         } catch (e) {
-          GlobalSnackbar.error(e);
+          GlobalSnackbar.actionFailed(e);
         }
       },
     );

@@ -98,8 +98,8 @@ class AndroidAutoHelper {
         var downloadedParent = await _downloadsService.getCollectionInfo(id: itemId.itemId);
         if (downloadedParent != null && downloadedParent.baseItem != null) {
           final downloadedItems = await _downloadsService.getCollectionTracks(downloadedParent.baseItem!);
-          if (downloadedItems.length >= offlineModeLimit) {
-            downloadedItems.removeRange(offlineModeLimit, downloadedItems.length - 1);
+          if (downloadedItems.length > offlineModeLimit) {
+            downloadedItems.removeRange(offlineModeLimit, downloadedItems.length);
           }
 
           // only sort items if we are not playing them
@@ -250,7 +250,6 @@ class AndroidAutoHelper {
   }
 
   Future<void> playFromSearch(AndroidAutoSearchQuery searchQuery) async {
-    final jellyfinApiHelper = GetIt.instance<JellyfinApiHelper>();
     final finampUserHelper = GetIt.instance<FinampUserHelper>();
     final audioServiceHelper = GetIt.instance<AudioServiceHelper>();
     final queueService = GetIt.instance<QueueService>();
@@ -294,65 +293,14 @@ class AndroidAutoHelper {
         : // always use the raw query for searching playlists
           enhancedQuery?.trim() ?? searchQuery.rawQuery.trim();
 
+    // One that only has it in its name, for when no song is found.
+    BaseItemDto? similarPlaylist;
     if (searchForPlaylists) {
       try {
-        List<BaseItemDto>? searchResult;
-
-        if (FinampSettingsHelper.finampSettings.isOffline) {
-          List<DownloadStub>? offlineItems = await _downloadsService.getAllCollections(
-            nameFilter: searchTerm,
-            includeItemTypes: [BaseItemDtoType.playlist],
-            fullyDownloaded: false,
-            viewFilter: finampUserHelper.currentUser?.currentView?.id,
-            childViewFilter: null,
-            nullableViewFilters: FinampSettingsHelper.finampSettings.showDownloadsWithUnknownLibrary,
-            onlyFavorites: false,
-          );
-
-          searchResult = offlineItems.map((e) => e.baseItem).nonNulls.toList();
-        } else {
-          searchResult = await jellyfinApiHelper.getItems(
-            parentItem: null, // always use global playlists
-            includeItemTypes: ContentType.playlists.itemType?.jellyfinName,
-            searchTerm: searchTerm,
-            startIndex: 0,
-            limit: 1,
-          );
-        }
-
-        if (searchResult?.isNotEmpty ?? false) {
-          final playlist = searchResult![0];
-
-          List<BaseItemDto>? items;
-
-          if (FinampSettingsHelper.finampSettings.isOffline) {
-            items = await _downloadsService.getCollectionTracks(playlist, playable: true);
-          } else {
-            items = await _jellyfinApiHelper.getItems(
-              parentItem: playlist,
-              includeItemTypes: ContentType.tracks.itemType?.jellyfinName,
-              sortBy: "ParentIndexNumber,IndexNumber,SortName",
-              sortOrder: "Ascending",
-              limit: 200,
-            );
-          }
-
-          _androidAutoHelperLogger.info("Playing playlist: ${playlist.name} (${items?.length} tracks)");
-
-          await queueService.startPlayback(
-            items: items ?? [],
-            source: QueueItemSource(
-              type: QueueItemSourceType.playlist,
-              name: QueueItemSourceName(type: QueueItemSourceNameType.preTranslated, pretranslatedName: playlist.name),
-              id: playlist.id,
-              item: playlist,
-            ),
-            order: FinampPlaybackOrder
-                .linear, //TODO add a setting that sets the default (because Android Auto doesn't give use the prompt as an extra), or use the current order?
-          );
-        } else {
-          _androidAutoHelperLogger.warning("No playlists found for query: ${enhancedQuery ?? searchQuery.rawQuery}");
-        }
+        final (:called, :similar) = await _findPlaylist(searchTerm);
+        if (called == null) _androidAutoHelperLogger.info("No playlist is called: $searchTerm");
+        if (called != null && await _playPlaylist(called)) return;
+        similarPlaylist = similar;
       } catch (e) {
         _androidAutoHelperLogger.warning("Couldn't search for playlists: $e");
       }
@@ -381,6 +329,7 @@ class AndroidAutoHelper {
           _androidAutoHelperLogger.warning(
             "No search results found for search term (raw query): ${searchQuery.rawQuery}",
           );
+          if (similarPlaylist != null) await _playPlaylist(similarPlaylist);
           return;
         }
       }
@@ -487,7 +436,11 @@ class AndroidAutoHelper {
             FinampSettingsHelper.finampSettings.tabSortOrder[ContentType.tracks]!,
           );
 
-          final indexOfSelected = items.indexWhere((element) => element.id == selectedResult.id);
+          var indexOfSelected = items.indexWhere((element) => element.id == selectedResult.id);
+          if (indexOfSelected < 0) {
+            items.insert(0, selectedResult);
+            indexOfSelected = 0;
+          }
 
           return await queueService.startPlayback(
             items: items,
@@ -506,6 +459,51 @@ class AndroidAutoHelper {
     } catch (err) {
       _androidAutoHelperLogger.severe("Error while playing from search query: $err");
     }
+  }
+
+  /// The playlist [asked] for by name, and the first one that has it in its name. Whoever says "playlist" wants one,
+  /// whatever its full name.
+  Future<({BaseItemDto? called, BaseItemDto? similar})> _findPlaylist(String asked) async {
+    String plain(String? name) => (name ?? "").toLowerCase().replaceAll(RegExp(r"\s+"), " ").trim();
+    final word = RegExp(r"\bplaylist\b", caseSensitive: false);
+    final name = asked.replaceAll(word, " ").replaceAll(RegExp(r"\s+"), " ").trim();
+    final wantsPlaylist = name.isNotEmpty && word.hasMatch(asked);
+
+    final found = <BaseItemDto>[];
+    Future<BaseItemDto?> named(String name) async {
+      found.addAll(await _getResults(searchTerm: name, itemTypes: [BaseItemDtoType.playlist], limit: 50) ?? []);
+      return found.where((playlist) => plain(playlist.name) == plain(name)).firstOrNull;
+    }
+
+    // The word can also be part of its name.
+    var called = await named(asked);
+    if (called == null && wantsPlaylist) called = await named(name) ?? found.firstOrNull;
+    return (called: called, similar: found.firstOrNull);
+  }
+
+  /// Whether it has songs to play.
+  Future<bool> _playPlaylist(BaseItemDto playlist) async {
+    final items = FinampSettingsHelper.finampSettings.isOffline
+        ? await _downloadsService.getCollectionTracks(playlist, playable: true)
+        : await _jellyfinApiHelper.getItems(
+            parentItem: playlist,
+            includeItemTypes: ContentType.tracks.itemType?.jellyfinName,
+          );
+    _androidAutoHelperLogger.info("Playing playlist: ${playlist.name} (${items?.length} tracks)");
+    if (items == null || items.isEmpty) return false;
+
+    await GetIt.instance<QueueService>().startPlayback(
+      items: items,
+      source: QueueItemSource(
+        type: QueueItemSourceType.playlist,
+        name: QueueItemSourceName(type: QueueItemSourceNameType.preTranslated, pretranslatedName: playlist.name),
+        id: playlist.id,
+        item: playlist,
+      ),
+      order: FinampPlaybackOrder
+          .linear, //TODO add a setting that sets the default (because Android Auto doesn't give use the prompt as an extra), or use the current order?
+    );
+    return true;
   }
 
   Future<void> shuffleAllTracks() async {
@@ -578,6 +576,10 @@ class AndroidAutoHelper {
         );
 
         final indexOfSelected = items.indexWhere((element) => element.id == itemId.itemId);
+        if (indexOfSelected < 0) {
+          _androidAutoHelperLogger.warning("Can't play a song offline that isn't downloaded");
+          return;
+        }
 
         return await queueService.startPlayback(
           items: items,

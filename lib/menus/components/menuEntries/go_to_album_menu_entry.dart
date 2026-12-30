@@ -37,7 +37,7 @@ class GoToAlbumMenuEntry extends ConsumerWidget implements HideableMenuEntry {
               album = await jellyfinApiHelper.getItemById(baseItem.albumId!);
             }
           } catch (e) {
-            GlobalSnackbar.error(e);
+            GlobalSnackbar.actionFailed(e);
             return;
           }
           if (context.mounted) {

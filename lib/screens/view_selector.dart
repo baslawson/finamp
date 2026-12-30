@@ -164,7 +164,7 @@ class _ViewSelectorState extends State<ViewSelector> {
         final navigator = Navigator.of(context);
         Future.microtask(() => navigator.pushNamedAndRemoveUntil(MusicScreen.routeName, (route) => false));
       } catch (e) {
-        GlobalSnackbar.error(e);
+        GlobalSnackbar.actionFailed(e);
       }
     }
   }

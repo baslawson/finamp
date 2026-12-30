@@ -65,7 +65,7 @@ class _PlaylistImportScreenState extends State<PlaylistImportScreen> {
       );
       if (mounted) setState(() => _matches = matches);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -80,7 +80,7 @@ class _PlaylistImportScreenState extends State<PlaylistImportScreen> {
       GlobalSnackbar.message((context) => context.l10n.importCreated(name, tracks.length), isConfirmation: true);
       if (mounted) openItemPage(playlist, Navigator.of(context), showTracks: true);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _busy = false);
     }

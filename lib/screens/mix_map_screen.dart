@@ -106,7 +106,7 @@ class _MixMapScreenState extends State<MixMapScreen> {
       await _queueService.reorderByOffset(fix.from, fix.to);
       GlobalSnackbar.message((context) => context.l10n.mixMapFixed(moved), isConfirmation: true);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _moving = false);
     }

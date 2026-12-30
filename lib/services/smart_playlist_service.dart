@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'package:finamp/services/listening_preferences.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:chopper/chopper.dart' show ChopperHttpException;
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/shuffle_randomness.dart';
@@ -11,11 +11,14 @@ import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/artist_spacing.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
+import 'package:finamp/services/listening_preferences.dart';
 import 'package:finamp/services/queue_service.dart';
+import 'package:finamp/services/safe_file.dart';
 import 'package:finamp/services/skip_service.dart';
 import 'package:finamp/services/played_recently.dart';
 import 'package:finamp/services/server_health_guard.dart';
 import 'package:finamp/services/song_duplicates.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
 import 'package:path_provider/path_provider.dart';
@@ -39,6 +42,7 @@ class SmartPlaylist {
     this.order = SmartPlaylistOrder.random,
     this.size = 100,
     this.playlistId,
+    this.userId,
     this.lastSync,
   });
 
@@ -53,6 +57,9 @@ class SmartPlaylist {
   SmartPlaylistOrder order;
   int size;
   String? playlistId;
+
+  /// Whose playlist [playlistId] is: other accounts don't have it. Not known for those made before 1.6.110.
+  String? userId;
   DateTime? lastSync;
 
   factory SmartPlaylist.fromJson(Map<String, dynamic> json) => SmartPlaylist(
@@ -73,6 +80,7 @@ class SmartPlaylist {
     ),
     size: json["size"] as int? ?? 100,
     playlistId: json["playlistId"] as String?,
+    userId: json["userId"] as String?,
     lastSync: json["lastSync"] == null ? null : DateTime.fromMillisecondsSinceEpoch(json["lastSync"] as int),
   );
 
@@ -88,8 +96,18 @@ class SmartPlaylist {
     "order": order.name,
     "size": size,
     if (playlistId != null) "playlistId": playlistId,
+    if (userId != null) "userId": userId,
     if (lastSync != null) "lastSync": lastSync!.millisecondsSinceEpoch,
   };
+
+  /// Whether [user] has it as a real playlist.
+  bool isSyncedFor(String? user) => playlistId != null && (userId == null || userId == user);
+
+  void _takeSyncFrom(SmartPlaylist other) {
+    playlistId = other.playlistId;
+    userId = other.userId;
+    lastSync = other.lastSync;
+  }
 
   SmartPlaylist copy() => SmartPlaylist.fromJson(jsonDecode(jsonEncode(toJson())) as Map<String, dynamic>);
 }
@@ -102,37 +120,61 @@ class SmartPlaylistService {
   static const sourceId = "smartPlaylist";
   static const refreshEvery = Duration(hours: 20);
 
+  /// How long the server may take for one step of a refresh: the next ones wait for it.
+  static const _answerWait = Duration(minutes: 1);
+
+  /// Longer, as one that's made after all wouldn't be known here, and the next refresh would make another.
+  static const _createWait = Duration(minutes: 3);
+
   static Future<File> get _file async => File("${(await getApplicationSupportDirectory()).path}/smart_playlists.json");
+
+  /// Changes to the file, and refreshes, each one at a time.
+  static Future<void> _changes = Future.value(), _syncs = Future.value();
 
   static Future<List<SmartPlaylist>> load() async {
     try {
-      final file = await _file;
-      if (!await file.exists()) return [];
-      return [
-        for (final json in (jsonDecode(await file.readAsString()) as List<dynamic>).cast<Map<String, dynamic>>())
-          SmartPlaylist.fromJson(json),
-      ];
+      return await _read();
     } catch (e) {
       _logger.warning("Couldn't read smart playlists", e);
       return [];
     }
   }
 
-  static Future<void> _saveAll(List<SmartPlaylist> playlists) async {
-    await (await _file).writeAsString(jsonEncode([for (final playlist in playlists) playlist.toJson()]));
+  static Future<List<SmartPlaylist>> _read() async =>
+      await SafeFile.readJson(
+        await _file,
+        (json) => [for (final rules in json as List<dynamic>) SmartPlaylist.fromJson(rules as Map<String, dynamic>)],
+      ) ??
+      [];
+
+  static Future<void> _change(void Function(List<SmartPlaylist> all) edit) {
+    final change = _changes.then((_) async {
+      final all = await _read();
+      edit(all);
+      await SafeFile.write(await _file, jsonEncode([for (final playlist in all) playlist.toJson()]));
+    });
+    _changes = change.catchError((Object _) {});
+    return change;
   }
 
-  static Future<void> save(SmartPlaylist playlist) async {
-    final all = await load();
+  static SmartPlaylist? _find(List<SmartPlaylist> all, SmartPlaylist playlist) =>
+      all.where((existing) => existing.id == playlist.id).firstOrNull;
+
+  /// Saves the rules. Which Jellyfin playlist they fill stays as it's known now: a refresh can have changed it.
+  static Future<void> save(SmartPlaylist playlist) => _change((all) {
+    final existing = _find(all, playlist);
+    if (existing != null) playlist._takeSyncFrom(existing);
+    _put(all, playlist);
+  });
+
+  static void _put(List<SmartPlaylist> all, SmartPlaylist playlist) {
     final index = all.indexWhere((existing) => existing.id == playlist.id);
     index < 0 ? all.add(playlist) : all[index] = playlist;
-    await _saveAll(all);
   }
 
   /// Forgets the rules. The Jellyfin playlist, if any, stays as it is.
-  static Future<void> delete(SmartPlaylist playlist) async {
-    await _saveAll((await load()).where((existing) => existing.id != playlist.id).toList());
-  }
+  static Future<void> delete(SmartPlaylist playlist) =>
+      _change((all) => all.removeWhere((existing) => existing.id == playlist.id));
 
   static bool matchesPlayCount(PlayCountRule rule, int plays) => switch (rule) {
     PlayCountRule.any => true,
@@ -236,54 +278,100 @@ class SmartPlaylistService {
     );
   }
 
-  /// Creates or refreshes the Jellyfin playlist for [playlist] with the tracks matching now. Returns the track count.
-  static Future<int> sync(SmartPlaylist playlist) async {
+  /// Saves [playlist]'s rules, then creates or refreshes its Jellyfin playlist with the tracks matching now.
+  /// Returns the track count, or null if it was deleted before its turn came.
+  static Future<int?> sync(SmartPlaylist playlist) async {
+    // As it is now: it can still be edited while this waits.
+    final rules = playlist.copy();
+    await save(rules);
+    return _oneByOne(() async {
+      // A refresh may have made another one since, or it's deleted.
+      final existing = _find(await _read(), rules);
+      if (existing == null) return null;
+      rules._takeSyncFrom(existing);
+      final count = await syncStep(rules);
+      await _saveSync(rules);
+      return count;
+    });
+  }
+
+  /// Saves which Jellyfin playlist [playlist] fills. Rules edited or deleted meanwhile stay that way.
+  static Future<void> _saveSync(SmartPlaylist playlist) =>
+      _change((all) => _find(all, playlist)?._takeSyncFrom(playlist));
+
+  static Future<T> _oneByOne<T>(Future<T> Function() action) {
+    final result = _syncs.then((_) => action());
+    _syncs = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  /// Without anyone asking ([automatic]), a playlist isn't emptied when nothing matches, nor made again when it may be
+  /// another account's.
+  @visibleForTesting
+  static Future<int> syncStep(SmartPlaylist playlist, {bool automatic = false}) async {
     final api = GetIt.instance<JellyfinApiHelper>();
-    final items = await tracks(playlist);
-    final ids = [for (final track in items) track.id];
-    final existing = playlist.playlistId;
+    final users = GetIt.instance<FinampUserHelper>();
+    final user = users.currentUserId;
+    final ids = [for (final track in await tracks(playlist).timeout(_answerWait)) track.id];
+    if (automatic && ids.isEmpty) {
+      _logger.info("Nothing matches a smart playlist now, so its songs stay");
+      return 0;
+    }
+    void checkUser() {
+      if (users.currentUserId != user) throw StateError("The active account changed.");
+    }
+
+    checkUser();
     var updated = false;
-    if (existing != null) {
+    if (playlist.isSyncedFor(user)) {
       try {
-        await api.updatePlaylist(
-          itemId: BaseItemId(existing),
-          newPlaylist: NewPlaylist(name: playlist.name, ids: ids),
-        );
+        await api
+            .updatePlaylist(
+              itemId: BaseItemId(playlist.playlistId!),
+              newPlaylist: NewPlaylist(name: playlist.name, ids: ids),
+            )
+            .timeout(_answerWait);
         updated = true;
-      } catch (e) {
-        // Deleted on the server: make a new one.
-        _logger.info("Couldn't update smart playlist ${playlist.name}, recreating: $e");
+      } on ChopperHttpException catch (e) {
+        // Anything else, like a lost connection, says nothing about whether it's still there.
+        if (e.response.statusCode != 404 || (automatic && playlist.userId == null)) rethrow;
+        _logger.info("A smart playlist was deleted on the server, making a new one");
       }
     }
     if (!updated) {
-      final created = await api.createNewPlaylist(
-        NewPlaylist(
-          name: playlist.name,
-          userId: GetIt.instance<FinampUserHelper>().currentUserId,
-          mediaType: "Audio",
-          ids: ids,
-          isPublic: false,
-        ),
-      );
+      checkUser();
+      final created = await api
+          .createNewPlaylist(
+            NewPlaylist(name: playlist.name, userId: user, mediaType: "Audio", ids: ids, isPublic: false),
+          )
+          .timeout(_createWait);
       playlist.playlistId = created.id?.raw;
     }
-    playlist.lastSync = DateTime.now();
-    await save(playlist);
+    playlist
+      ..userId = user
+      ..lastSync = DateTime.now();
     return ids.length;
   }
 
   /// Refreshes the synced playlists that weren't refreshed for a while. Called at startup.
   static Future<void> refreshDue() async {
-    for (final playlist in await load()) {
-      final lastSync = playlist.lastSync;
-      if (playlist.playlistId == null || (lastSync != null && DateTime.now().difference(lastSync) < refreshEvery)) {
-        continue;
-      }
+    for (final listed in await load()) {
       try {
-        await sync(playlist);
-        _logger.info("Refreshed smart playlist ${playlist.name}");
+        await _oneByOne(() async {
+          // The rules as they are by now, not from before the other refreshes.
+          final playlist = _find(await _read(), listed);
+          final user = GetIt.instance<FinampUserHelper>().currentUserId;
+          if (playlist == null || user == null || FinampSettingsHelper.finampSettings.isOffline) return;
+          final lastSync = playlist.lastSync;
+          if (!playlist.isSyncedFor(user) || (lastSync != null && DateTime.now().difference(lastSync) < refreshEvery)) {
+            return;
+          }
+          if (await syncStep(playlist, automatic: true) == 0) return;
+          await _saveSync(playlist);
+          _logger.info("Refreshed a smart playlist");
+        });
       } catch (e) {
-        _logger.warning("Couldn't refresh smart playlist ${playlist.name}", e);
+        _logger.warning("Couldn't refresh a smart playlist", e);
       }
     }
   }

@@ -42,15 +42,19 @@ class SyncPlayService {
   static bool _groupIsPlaying = false;
   static Timer? _scheduledCommand;
 
+  /// How long a request may go without an answer. Finding out the server's clock is less important.
+  static const _answerWait = Duration(seconds: 15), _clockWait = Duration(seconds: 5);
+
   static MusicPlayerBackgroundTask get _player => GetIt.instance<MusicPlayerBackgroundTask>();
 
   static Future<dynamic> _request(String method, String path, [Map<String, dynamic>? body]) async {
     final userHelper = GetIt.instance<FinampUserHelper>();
     final uri = Uri.parse("${userHelper.currentUser!.baseURL}$path");
     final headers = {"Authorization": userHelper.authorizationHeader, "Content-Type": "application/json"};
-    final response = method == "GET"
-        ? await http.get(uri, headers: headers)
-        : await http.post(uri, headers: headers, body: jsonEncode(body ?? {}));
+    final request = method == "GET"
+        ? http.get(uri, headers: headers)
+        : http.post(uri, headers: headers, body: jsonEncode(body ?? {}));
+    final response = await request.timeout(_answerWait);
     if (response.statusCode >= 300) {
       throw Exception("SyncPlay request $path failed (${response.statusCode})");
     }
@@ -121,7 +125,7 @@ class SyncPlayService {
     for (var i = 0; i < 3; i++) {
       try {
         final sent = DateTime.now().toUtc();
-        final response = await http.get(Uri.parse("$baseUrl/GetUtcTime"));
+        final response = await http.get(Uri.parse("$baseUrl/GetUtcTime")).timeout(_clockWait);
         final received = DateTime.now().toUtc();
         final json = jsonDecode(response.body) as Map<String, dynamic>;
         final serverReceived = DateTime.parse(json["RequestReceptionTime"] as String);
@@ -133,6 +137,8 @@ class SyncPlayService {
         }
       } catch (e) {
         _logger.warning("Clock sync attempt failed", e);
+        // Two more tries would only keep the user waiting.
+        if (e is TimeoutException) break;
       }
     }
     _logger.info("SyncPlay clock offset: $_clockOffset");

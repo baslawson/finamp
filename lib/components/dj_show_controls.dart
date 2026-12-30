@@ -103,7 +103,7 @@ class _DjShowControlsState extends State<DjShowControls> {
       await DjVoiceService.discardUnusedJingle(second ? profile.show.jingle2Id : profile.show.jingleId, scope: scope);
       await DjVoiceService.discardUnusedJingle(id, scope: scope);
     } catch (error) {
-      if (mounted) GlobalSnackbar.error(error);
+      if (mounted) GlobalSnackbar.actionFailed(error);
     } finally {
       if (recording != null) await DjReplayStore.discard(recording);
       if (mounted) setState(() => _busy = false);
@@ -131,7 +131,7 @@ class _DjShowControlsState extends State<DjShowControls> {
       }
       await DjVoiceService.discardUnusedJingle(id, scope: scope);
     } catch (error) {
-      if (mounted) GlobalSnackbar.error(error);
+      if (mounted) GlobalSnackbar.actionFailed(error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -152,7 +152,7 @@ class _DjShowControlsState extends State<DjShowControls> {
       copy = await File('${temp.path}/jingle.wav').writeAsBytes(bytes);
       await DjVoiceService.previewRecording(DjAudioClip(copy, text), profile: profile);
     } catch (error) {
-      if (mounted) GlobalSnackbar.error(error);
+      if (mounted) GlobalSnackbar.actionFailed(error);
     } finally {
       if (copy != null) {
         await DjReplayStore.discard(copy);

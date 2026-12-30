@@ -69,7 +69,7 @@ class _ShareCardDialogState extends State<_ShareCardDialog> {
       );
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _sharing = false);
     }

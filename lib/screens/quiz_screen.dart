@@ -72,7 +72,7 @@ class _QuizScreenState extends State<QuizScreen> {
       _index = 0;
       await _ask();
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
       if (mounted) setState(() => _stage = _Stage.setup);
     }
   }
@@ -91,7 +91,7 @@ class _QuizScreenState extends State<QuizScreen> {
         _questions.removeAt(_index);
         return _ask();
       }
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     }
     if (!mounted) return;
     setState(() => _stage = _Stage.question);

@@ -32,7 +32,7 @@ mixin SavesSettings<T extends StatefulWidget> on State<T> {
     try {
       await action();
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     }
     if (mounted) setState(() => saving = false);
   }

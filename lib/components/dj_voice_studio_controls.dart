@@ -66,7 +66,7 @@ class _DjVoiceStudioControlsState extends State<DjVoiceStudioControls> {
       await DjVoiceService.saveStudioSettings(studio);
       if (mounted) setState(() => _studio = studio);
     } catch (error) {
-      GlobalSnackbar.error(error);
+      GlobalSnackbar.actionFailed(error);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -136,7 +136,7 @@ class _DjVoiceStudioControlsState extends State<DjVoiceStudioControls> {
       }
       if (wanted()) await DjVoiceService.previewRecording(clip, profile: profile);
     } catch (error) {
-      if (mounted) GlobalSnackbar.error(error);
+      if (mounted) GlobalSnackbar.actionFailed(error);
     } finally {
       if (mounted) setState(() => _playing = false);
     }

@@ -43,7 +43,7 @@ class _NewReleasesScreenState extends State<NewReleasesScreen> {
       );
       if (mounted) setState(() => _result = result);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _progress = null);
     }

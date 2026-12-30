@@ -64,7 +64,7 @@ class _DjVoiceMenuState extends State<_DjVoiceMenu> {
   Future<void> _save(DjVoiceProfile profile) async {
     setState(() => _profile = profile);
     final save = _pendingSave.then((_) => DjVoiceService.saveProfile(profile, stationId: widget.stationId));
-    _pendingSave = save.catchError((Object error) => GlobalSnackbar.error(error));
+    _pendingSave = save.catchError((Object error) => GlobalSnackbar.actionFailed(error));
     await _pendingSave;
   }
 
@@ -90,7 +90,7 @@ class _DjVoiceMenuState extends State<_DjVoiceMenu> {
       }
       await _load();
     } catch (error) {
-      GlobalSnackbar.error(error);
+      GlobalSnackbar.actionFailed(error);
     }
   }
 

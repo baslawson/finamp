@@ -56,7 +56,7 @@ class _SmartDownloadsScreenState extends ConsumerState<SmartDownloadsScreen> {
         GlobalSnackbar.message((context) => context.l10n.smartDownloadsSynced, isConfirmation: true);
       }
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _updating = false);
     }

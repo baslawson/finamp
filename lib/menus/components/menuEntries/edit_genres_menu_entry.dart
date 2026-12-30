@@ -134,7 +134,7 @@ class _EditGenresDialogState extends State<EditGenresDialog> {
       GlobalSnackbar.message((context) => context.l10n.editGenresFailed(e.saved, e.total, e.reason));
     } catch (e) {
       if (mounted) setState(() => _saving = false);
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     }
   }
 

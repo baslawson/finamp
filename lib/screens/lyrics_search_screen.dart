@@ -57,7 +57,7 @@ class _LyricsSearchScreenState extends State<LyricsSearchScreen> {
       final results = await LyricsSearchService.search(query);
       if (mounted) setState(() => _results = results);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _searching = false);
     }

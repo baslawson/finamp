@@ -83,7 +83,7 @@ class QueueRestoreTile extends ConsumerWidget {
           icon: const Icon(TablerIcons.restore),
           onPressed: () {
             queueService.archiveSavedQueue();
-            unawaited(queueService.loadSavedQueue(info).catchError(GlobalSnackbar.error));
+            unawaited(queueService.loadSavedQueue(info).catchError(GlobalSnackbar.actionFailed));
             Navigator.of(context).popUntil((route) => route.isFirst && !route.willHandlePopInternally);
           },
         ),

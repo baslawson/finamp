@@ -51,7 +51,7 @@ class _RunningScreenState extends State<RunningScreen> {
         },
       );
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _starting = false);
     }

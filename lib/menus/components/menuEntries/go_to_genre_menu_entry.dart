@@ -37,7 +37,7 @@ class GoToGenreMenuEntry extends ConsumerWidget implements HideableMenuEntry {
               genre = await jellyfinApiHelper.getItemById(baseItem.genreItems!.first.id);
             }
           } catch (e) {
-            GlobalSnackbar.error(e);
+            GlobalSnackbar.actionFailed(e);
             return;
           }
           if (context.mounted) {

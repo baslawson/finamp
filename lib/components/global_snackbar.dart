@@ -156,9 +156,14 @@ class GlobalSnackbar {
 
   /// Says that something the user asked for failed with [error]. Unlike [error], which keeps quiet about most lost
   /// connections as they'd come up for everything loading by itself, this always shows.
-  static void actionFailed(Object error) => NetworkStatus.isNetworkFailure(error)
-      ? message((context) => AppLocalizations.of(context)!.connectionFailed)
-      : _enqueue((context) => _error(context, error, always: true));
+  static void actionFailed(Object error) {
+    if (!NetworkStatus.isNetworkFailure(error)) {
+      _enqueue((context) => _error(context, error, always: true));
+      return;
+    }
+    _logger.warning("Something asked for failed: $error", error);
+    message((context) => AppLocalizations.of(context)!.connectionFailed);
+  }
 
   /// Show an unlocalized error message to the user
   static void error(dynamic event) => _enqueue((context) => _error(context, event));

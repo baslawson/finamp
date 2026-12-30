@@ -30,7 +30,7 @@ class _DownloadMissingImagesButtonState extends ConsumerState<RepairDownloadsBut
               try {
                 await GetIt.instance<DownloadsService>().repairAllDownloads();
               } catch (e) {
-                GlobalSnackbar.error(e);
+                GlobalSnackbar.actionFailed(e);
                 return;
               }
 

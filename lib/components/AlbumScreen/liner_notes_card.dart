@@ -68,7 +68,7 @@ class _LinerNotesCardState extends State<LinerNotesCard> {
       setState(() => _notes = notes);
       await _loadRelated(notes);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _writing = false);
     }

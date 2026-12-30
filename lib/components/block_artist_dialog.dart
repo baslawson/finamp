@@ -92,7 +92,7 @@ class _BlockArtistDialogState extends State<BlockArtistDialog> {
         await GetIt.instance<QueueService>().leaveOutBlocked(artists: newly);
       }
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -107,7 +107,7 @@ class _BlockArtistDialogState extends State<BlockArtistDialog> {
       GlobalSnackbar.message((context) => AppLocalizations.of(context)!.unblockedDone(names), isConfirmation: true);
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
       if (mounted) setState(() => _busy = false);
     }
   }

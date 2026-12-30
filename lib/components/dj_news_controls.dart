@@ -69,7 +69,7 @@ class _DjNewsControlsState extends State<DjNewsControls> {
     try {
       await task();
     } catch (error) {
-      if (mounted) GlobalSnackbar.error(error);
+      if (mounted) GlobalSnackbar.actionFailed(error);
     } finally {
       final chime = await _readChime();
       if (mounted) {

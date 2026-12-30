@@ -32,7 +32,7 @@ Future<void> askBeforeDeleteDownloadFromDevice(BuildContext context, DownloadStu
             });
           }
         } catch (err) {
-          GlobalSnackbar.error(err);
+          GlobalSnackbar.actionFailed(err);
         } finally {
           refresh != null ? refresh() : null;
         }
@@ -82,7 +82,7 @@ Future<void> askBeforeDeleteFromServerAndDevice(
             }
           }
         } catch (err) {
-          GlobalSnackbar.error(err);
+          GlobalSnackbar.actionFailed(err);
         } finally {
           refresh != null ? refresh() : null;
         }

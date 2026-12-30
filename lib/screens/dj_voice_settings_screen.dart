@@ -73,7 +73,7 @@ class _DjVoiceSettingsScreenState extends State<DjVoiceSettingsScreen> {
     try {
       await save;
     } catch (error) {
-      GlobalSnackbar.error(error);
+      GlobalSnackbar.actionFailed(error);
     }
   }
 
@@ -97,7 +97,7 @@ class _DjVoiceSettingsScreenState extends State<DjVoiceSettingsScreen> {
         await DjVoiceService.clearStationProfile(widget.stationId!);
         await _load();
       } catch (error) {
-        GlobalSnackbar.error(error);
+        GlobalSnackbar.actionFailed(error);
       }
     }
   }
@@ -110,7 +110,7 @@ class _DjVoiceSettingsScreenState extends State<DjVoiceSettingsScreen> {
       if (!mounted) return;
       await DjVoiceService.preview(sample, profile: _profile);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _previewing = false);
     }

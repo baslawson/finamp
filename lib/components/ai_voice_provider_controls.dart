@@ -67,7 +67,7 @@ class _AiVoiceProviderControlsState extends State<AiVoiceProviderControls> with 
       await DjVoiceService.saveSpeechSettings(settings);
       if (mounted) setState(() => _settings = settings);
     } catch (error) {
-      GlobalSnackbar.error(error);
+      GlobalSnackbar.actionFailed(error);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -219,7 +219,7 @@ class _VoiceApiKeyDialogState extends State<_VoiceApiKeyDialog> {
       await DjVoiceService.saveSpeechApiKey(widget.provider, remove ? null : key);
       if (mounted) Navigator.of(context).pop();
     } catch (error) {
-      GlobalSnackbar.error(error);
+      GlobalSnackbar.actionFailed(error);
       if (mounted) setState(() => _saving = false);
     }
   }

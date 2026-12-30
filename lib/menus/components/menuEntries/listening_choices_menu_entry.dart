@@ -49,7 +49,7 @@ class _ListeningChoicesDialogState extends State<ListeningChoicesDialog> {
     try {
       await action();
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     }
     if (mounted) setState(() => _busy = false);
   }

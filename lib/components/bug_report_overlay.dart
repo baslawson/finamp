@@ -46,7 +46,7 @@ class _BugReportOverlayState extends State<BugReportOverlay> {
       await ReportService.uploadBug(png.buffer.asUint8List(), note);
       GlobalSnackbar.message((context) => context.l10n.bugReportSent, isConfirmation: true);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _busy = false);
     }

@@ -68,7 +68,7 @@ class _ConcertsScreenState extends State<ConcertsScreen> {
       if (mounted) setState(() => _concerts = concerts);
       if (concerts.isEmpty) GlobalSnackbar.message((context) => context.l10n.concertsNoneFound);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _checking = false);
     }

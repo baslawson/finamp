@@ -52,7 +52,7 @@ class DoesntFitGenreMenuEntry extends ConsumerWidget implements HideableMenuEntr
         try {
           await GenreFit.teach(item.id.raw, genre, false);
         } catch (e) {
-          GlobalSnackbar.error(e);
+          GlobalSnackbar.actionFailed(e);
           return;
         }
         final queueService = GetIt.instance<QueueService>();
@@ -182,7 +182,7 @@ class _GenreAnswersDialogState extends State<GenreAnswersDialog> {
     try {
       await GenreFit.teach(widget.item.id.raw, genre, next);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
       if (mounted) setState(() => before == null ? _answers.remove(key) : _answers[key] = before);
     } finally {
       if (mounted) setState(() => _saving.remove(key));

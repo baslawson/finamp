@@ -102,7 +102,8 @@ class DownloadDialog extends ConsumerStatefulWidget {
         downloadsService
             .addDownload(stub: item, viewId: viewId!, transcodeProfile: profile)
             // TODO only show the enqueued confirmation if the enqueuing took longer than ~10 seconds
-            .then((value) => GlobalSnackbar.message((scaffold) => AppLocalizations.of(scaffold)!.downloadsQueued)),
+            .then((value) => GlobalSnackbar.message((scaffold) => AppLocalizations.of(scaffold)!.downloadsQueued))
+            .catchError(GlobalSnackbar.actionFailed),
       );
     } else {
       if (!context.mounted) return;
@@ -309,11 +310,16 @@ class _DownloadDialogState extends ConsumerState<DownloadDialog> {
 
                   // We've selected to download, so lets set this as the default for next time
                   FinampSetters.setLastUsedDownloadLocationId(profile.downloadLocationId);
-                  await downloadsService
-                      .addDownload(stub: widget.item, viewId: widget.viewId, transcodeProfile: profile)
-                      .onError((error, stackTrace) => GlobalSnackbar.error(error));
-
-                  GlobalSnackbar.message((scaffold) => AppLocalizations.of(scaffold)!.downloadsQueued);
+                  try {
+                    await downloadsService.addDownload(
+                      stub: widget.item,
+                      viewId: widget.viewId,
+                      transcodeProfile: profile,
+                    );
+                    GlobalSnackbar.message((scaffold) => AppLocalizations.of(scaffold)!.downloadsQueued);
+                  } catch (e) {
+                    GlobalSnackbar.actionFailed(e);
+                  }
                 },
           child: Text(AppLocalizations.of(context)!.addButtonLabel),
         ),

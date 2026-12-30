@@ -42,7 +42,7 @@ class NotForThisMoodMenuEntry extends ConsumerWidget implements HideableMenuEntr
         try {
           await MoodNotes.add(item, request);
         } catch (e) {
-          GlobalSnackbar.error(e);
+          GlobalSnackbar.actionFailed(e);
           return;
         }
         final queueService = GetIt.instance<QueueService>();

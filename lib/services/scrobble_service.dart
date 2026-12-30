@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:finamp/services/listening_log_service.dart';
 import 'package:finamp/services/listenbrainz_client.dart';
+import 'package:finamp/services/safe_file.dart';
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
 import 'package:path_provider/path_provider.dart';
@@ -145,20 +146,43 @@ class ScrobbleService {
   }
 
   /// Sends queued listens, e.g. after the app was offline.
-  static Future<void> flush() => _pending = _pending.then((_) => _flush());
+  static Future<void> flush() async {
+    try {
+      await sendNow();
+    } catch (e) {
+      _logger.info("Not all waiting listens were sent, will retry later: $e");
+    }
+  }
+
+  /// Like [flush], but fails when a service couldn't be reached or turned them away.
+  static Future<void> sendNow() {
+    final sending = _pending.then((_) async {
+      if (await _flush() case final failed?) throw failed;
+    });
+    // Later listens wait for this, so it can't fail for them.
+    _pending = sending.catchError((Object _) {});
+    return sending;
+  }
 
   static Future<int> pendingCount() async {
     final file = await _queueFile;
     if (!await file.exists()) return 0;
-    return (await file.readAsLines()).where((line) => line.trim().isNotEmpty).length;
+    return (await _lines(file)).length;
   }
 
-  static Future<void> _flush() async {
+  /// A line can end within a letter, when the app was ended while writing it.
+  static Future<List<String>> _lines(File file) async => [
+    for (final line in const LineSplitter().convert(utf8.decode(await file.readAsBytes(), allowMalformed: true)))
+      if (line.trim().isNotEmpty) line,
+  ];
+
+  /// Sends what it can, and returns what went wrong with the rest.
+  static Future<Object?> _flush() async {
     final file = await _queueFile;
-    if (!await file.exists()) return;
+    if (!await file.exists()) return null;
+    Object? failed;
     final queue = <PendingScrobble>[];
-    for (final line in await file.readAsLines()) {
-      if (line.trim().isEmpty) continue;
+    for (final line in await _lines(file)) {
       try {
         queue.add(PendingScrobble.fromJson(jsonDecode(line) as Map<String, dynamic>));
       } catch (_) {
@@ -184,6 +208,7 @@ class ScrobbleService {
         }
       } catch (e) {
         _logger.info("ListenBrainz submit failed, will retry later: $e");
+        failed = e;
       }
     }
     if (lfSession != null) {
@@ -195,10 +220,12 @@ class ScrobbleService {
         }
       } catch (e) {
         _logger.info("Last.fm submit failed, will retry later: $e");
+        failed = e;
       }
     }
     final remaining = queue.where((scrobble) => scrobble.listenBrainz || scrobble.lastFm);
-    await file.writeAsString(remaining.map((scrobble) => "${jsonEncode(scrobble.toJson())}\n").join(), flush: true);
+    await SafeFile.write(file, remaining.map((scrobble) => "${jsonEncode(scrobble.toJson())}\n").join());
+    return failed;
   }
 
   // ListenBrainz

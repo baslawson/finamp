@@ -106,7 +106,7 @@ class _GoodMatchSheetState extends State<_GoodMatchSheet> {
       );
       GlobalSnackbar.message((context) => context.l10n.goodMatchAdded(track.name ?? ""), isConfirmation: true);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     }
   }
 

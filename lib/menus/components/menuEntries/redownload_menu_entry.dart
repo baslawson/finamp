@@ -95,6 +95,6 @@ Future<void> _redownload(DownloadStub stub) async {
   try {
     await GetIt.instance<DownloadsService>().redownload(stub, stillPossible: _canDownload);
   } catch (e) {
-    GlobalSnackbar.error(e);
+    GlobalSnackbar.actionFailed(e);
   }
 }

@@ -41,7 +41,7 @@ class QuickActionsService {
         GlobalSnackbar.message((context) => context.l10n.rightNowNotEnoughHistory);
       }
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     }
   }
 
@@ -54,7 +54,7 @@ class QuickActionsService {
         GlobalSnackbar.message((context) => context.l10n.onThisDayEmpty);
       }
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     }
   }
 
@@ -97,7 +97,7 @@ class QuickActionsService {
             return;
           }
           queueService.archiveSavedQueue();
-          await queueService.loadSavedQueue(previousQueue).catchError(GlobalSnackbar.error);
+          await queueService.loadSavedQueue(previousQueue).catchError(GlobalSnackbar.actionFailed);
         }
         break;
       case FinampQuickActions.configureOutput:

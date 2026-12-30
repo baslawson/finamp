@@ -53,7 +53,7 @@ Future<void> exportMixM3u(List<BaseItemDto> tracks, String name, {Rect? origin})
       GlobalSnackbar.message((context) => context.l10n.exportMixSkipped(export.skipped));
     }
   } catch (e) {
-    GlobalSnackbar.error(e);
+    GlobalSnackbar.actionFailed(e);
   }
 }
 

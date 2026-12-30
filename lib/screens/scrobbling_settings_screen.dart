@@ -55,7 +55,7 @@ class _ScrobblingSettingsScreenState extends State<ScrobblingSettingsScreen> {
     try {
       await action();
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       await _reload();
       if (mounted) setState(() => _busy = false);
@@ -80,7 +80,7 @@ class _ScrobblingSettingsScreenState extends State<ScrobblingSettingsScreen> {
                       children: [
                         Expanded(child: Text(context.l10n.scrobblingPending(_pending))),
                         TextButton(
-                          onPressed: _busy ? null : () => _run(ScrobbleService.flush),
+                          onPressed: _busy ? null : () => _run(ScrobbleService.sendNow),
                           child: Text(context.l10n.scrobblingSendNow),
                         ),
                       ],

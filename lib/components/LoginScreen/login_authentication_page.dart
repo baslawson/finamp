@@ -162,7 +162,7 @@ class _LoginAuthenticationPageState extends State<LoginAuthenticationPage> {
       if (!mounted) return;
       widget.onAuthenticated?.call();
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
 
       // We return here to stop the function from continuing.
       return;

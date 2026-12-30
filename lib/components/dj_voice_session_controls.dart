@@ -18,7 +18,7 @@ class _DjVoiceSessionControlsState extends State<DjVoiceSessionControls> {
     try {
       await action();
     } catch (error) {
-      GlobalSnackbar.error(error);
+      GlobalSnackbar.actionFailed(error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }

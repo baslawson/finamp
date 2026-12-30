@@ -44,7 +44,7 @@ class _HeadphoneEqScreenState extends ConsumerState<HeadphoneEqScreen> {
       final correction = await HeadphoneEqService.select(profile, _equalizer!);
       if (mounted) setState(() => _active = correction);
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _applying = null);
     }

@@ -195,7 +195,7 @@ class _VibeSearchScreenState extends ConsumerState<VibeSearchScreen> {
                           return Padding(
                             padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                             child: FilledButton.icon(
-                              onPressed: () => _playAll(tracks).catchError(GlobalSnackbar.error),
+                              onPressed: () => _playAll(tracks).catchError(GlobalSnackbar.actionFailed),
                               icon: const Icon(TablerIcons.player_play),
                               label: Text(context.l10n.vibePlayAll),
                             ),
@@ -302,7 +302,7 @@ class _IdentifyDialogState extends State<_IdentifyDialog> {
                     source: QueueItemSource.fromBaseItem(match),
                     order: FinampPlaybackOrder.linear,
                   )
-                  .catchError(GlobalSnackbar.error);
+                  .catchError(GlobalSnackbar.actionFailed);
             },
             icon: const Icon(TablerIcons.player_play),
             label: Text(context.l10n.whatsThisSongPlay),

@@ -77,7 +77,7 @@ Future<void> uploadLogs([void Function(bool busy)? busy]) async {
     await ReportService.uploadLogs();
     GlobalSnackbar.message((context) => context.l10n.logsUploaded, isConfirmation: true);
   } catch (e) {
-    GlobalSnackbar.error(e);
+    GlobalSnackbar.actionFailed(e);
   } finally {
     busy?.call(false);
   }

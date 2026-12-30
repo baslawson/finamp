@@ -651,7 +651,7 @@ class _TopResultCard extends StatelessWidget {
         order: order,
       );
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     }
   }
 

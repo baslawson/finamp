@@ -202,7 +202,7 @@ class _SmartShuffleMenuState extends ConsumerState<_SmartShuffleMenu> {
       );
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _starting = false);
     }

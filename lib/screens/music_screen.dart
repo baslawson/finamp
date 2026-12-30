@@ -145,7 +145,7 @@ class _MusicScreenState extends ConsumerState<MusicScreen> with TickerProviderSt
               genreFilter: genreFilter,
             );
           } catch (e) {
-            GlobalSnackbar.error(e);
+            GlobalSnackbar.actionFailed(e);
           }
         },
         child: const Icon(TablerIcons.arrows_shuffle),
@@ -182,7 +182,7 @@ class _MusicScreenState extends ConsumerState<MusicScreen> with TickerProviderSt
               default:
             }
           } catch (e) {
-            GlobalSnackbar.error(e);
+            GlobalSnackbar.actionFailed(e);
           }
         },
         child: const Icon(TablerIcons.category_2),

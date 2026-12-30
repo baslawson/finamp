@@ -13,7 +13,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 - **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.109). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,875 tests on 2026-12-31). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,920 tests on 2026-12-31). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -38,6 +38,18 @@ Not done yet:
 - Tugtainer's settings haven't been checked. They're in its main instance, which needs a login. Since 7 November its agent has only listed containers and inspected images, never updated one. With Jellyfin pinned, this only matters for the other containers.
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
+
+## 1.6.110: failed taps say so, smart playlists stay whole (2026-12-31)
+
+Found by reading the code: what was wrong in 1.6.109 occurred in other places too.
+
+1. **Failed taps** always say so now: over 80 places use `GlobalSnackbar.actionFailed`. `GlobalSnackbar.error` stays for what loads by itself, and keeps quiet about most lost connections. New code that answers a tap needs `actionFailed`.
+2. **Smart playlists** (`smart_playlist_service.dart`): any failed update was taken for "deleted on the server" and made a second playlist; now only a 404 is. A refresh that finds nothing leaves the songs. Rules changed or deleted during a refresh or save stay that way: the rules are saved first, and afterwards only which playlist they fill. Refreshes and saves go one at a time, with a limit for each step. `userId` says whose playlist it is, so other accounts leave it alone. It's unknown for those from before 1.6.110, until their next refresh; those aren't made again by themselves.
+3. **Files** with learned skips, smart playlists and waiting scrobbles are written with `SafeFile` (a new file, then a swap), as Android can end the app halfway. One that can't be understood is kept as `.unreadable`. One that can't be reached isn't overwritten.
+4. **Voice search** started the playlist asked for, and then replaced it with a song mix. Now a playlist of that name stays on. Otherwise songs go first, and a playlist that only has the words in its name is the fallback. Saying "playlist" always means one.
+5. **Listen Together** gives up after 15 s without an answer. "Send now" for scrobbles says when it failed.
+
+Reviews: Codex reported 9 problems and an independent agent 7, partly the same, among them that saving a smart playlist by hand could bring back a deleted one, and five taps that were missed. The recheck found four small ones. All real ones are fixed, nearly all with a test. Left as they are: a voice request that fails is only logged; a smart playlist saved from another account moves to that account, so the first one no longer refreshes its own; damaged lines among the waiting scrobbles are dropped.
 
 ## 1.6.109: playlists keep their order, covers don't wait for each other (2026-12-31)
 
@@ -202,6 +214,7 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 
 ## To check next
 
+- **1.6.110 on the phone:** in airplane mode (not the app's offline mode), tap "More like this" or "Go to album": it should say it couldn't connect. Ask for a playlist by voice in the car: it should stay on.
 - **1.6.109 on the phone:** view a playlist sorted by name, edit it and take out one song: the others should keep the playlist's own order. Scroll through covers with a bad signal: they should come back by themselves. Untick a playlist in the add-to-playlist menu and close it straight away.
 - **1.6.108 on the phone:** a new log after a day of use, to compare with 1.6.103 (1.3 s for a request after a pause, 2.6 s for a song's details with lyrics); lock-screen lyrics after a lost connection with the screen off.
 - **1.6.107 on the phone:** swipe the app away while music plays and open it again; no network for ten seconds with Home open, and again while streaming; "Download again" on an album that's playing; the coloured row under Offline mode in the side menu (automatic offline mode may be paused).

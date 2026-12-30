@@ -253,7 +253,7 @@ class _RecapCards extends StatelessWidget {
         order: FinampPlaybackOrder.linear,
       );
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     }
   }
 }

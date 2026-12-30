@@ -47,7 +47,7 @@ class _ListenTogetherScreenState extends ConsumerState<ListenTogetherScreen> {
     try {
       await action();
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _busy = false);
     }

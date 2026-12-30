@@ -273,7 +273,7 @@ class _DjListeningPresetsControlsState extends State<DjListeningPresetsControls>
       await DjVoicePreferences.saveListeningPresets(presets);
       if (mounted) setState(() => _presets = presets);
     } catch (error) {
-      GlobalSnackbar.error(error);
+      GlobalSnackbar.actionFailed(error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }

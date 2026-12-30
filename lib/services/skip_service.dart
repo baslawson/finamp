@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:finamp/services/safe_file.dart';
 import 'package:logging/logging.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:finamp/services/listening_hour.dart';
@@ -99,19 +100,17 @@ class SkipService {
 
   static Future<Map<String, SkipRecord>> _load() async {
     if (_records != null) return _records!;
-    final records = <String, SkipRecord>{};
     try {
-      final file = await _file;
-      if (await file.exists()) {
-        for (final json in jsonDecode(await file.readAsString()) as List<dynamic>) {
-          final record = SkipRecord.fromJson(json as Map<String, dynamic>);
-          records[record.trackId] = record;
-        }
-      }
+      final records = await SafeFile.readJson(await _file, (json) {
+        final all = [for (final skip in json as List<dynamic>) SkipRecord.fromJson(skip as Map<String, dynamic>)];
+        return {for (final record in all) record.trackId: record};
+      });
+      return _records ??= records ?? {};
     } catch (e) {
       _logger.warning("Couldn't read skips", e);
+      // Not kept, so nothing is saved over them and they're read again next time.
+      return _records ?? {};
     }
-    return _records ??= records;
   }
 
   static Future<void> _save() async {
@@ -119,7 +118,7 @@ class SkipService {
     if (records == null) return;
     _pending = _pending.then((_) async {
       try {
-        await (await _file).writeAsString(jsonEncode([for (final record in records.values) record.toJson()]));
+        await SafeFile.write(await _file, jsonEncode([for (final record in records.values) record.toJson()]));
       } catch (e) {
         _logger.warning("Couldn't save skips", e);
       }

@@ -59,7 +59,7 @@ class LogoutListTile extends ConsumerWidget {
 
                     await Navigator.of(context).pushNamedAndRemoveUntil(SplashScreen.routeName, (route) => false);
                   } catch (e) {
-                    GlobalSnackbar.error(e);
+                    GlobalSnackbar.actionFailed(e);
                     return;
                   }
                 },

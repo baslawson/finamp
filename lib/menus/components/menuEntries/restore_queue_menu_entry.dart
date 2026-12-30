@@ -25,7 +25,7 @@ class RestoreQueueMenuEntry extends ConsumerWidget implements HideableMenuEntry 
         Navigator.pop(context); // close menu
 
         queueService.archiveSavedQueue();
-        unawaited(queueService.loadSavedQueue(queueInfo).catchError(GlobalSnackbar.error));
+        unawaited(queueService.loadSavedQueue(queueInfo).catchError(GlobalSnackbar.actionFailed));
         Navigator.of(context).popUntil((route) => route.isFirst && !route.willHandlePopInternally);
       },
     );

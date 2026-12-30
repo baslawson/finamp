@@ -54,7 +54,7 @@ class _BackupSettingsScreenState extends State<BackupSettingsScreen> {
         },
       );
     } catch (e) {
-      GlobalSnackbar.error(e);
+      GlobalSnackbar.actionFailed(e);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
