@@ -9,6 +9,7 @@ import 'package:collection/collection.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
+import 'package:finamp/services/listening_log_service.dart';
 import 'package:finamp/services/scrobble_service.dart';
 import 'package:finamp/services/settings_fields.dart';
 import 'package:flutter/services.dart';
@@ -133,6 +134,7 @@ class SettingsBackupService {
     "version_history",
     // Tells this phone apart from the user's others in the server hub's sync.
     "hub.device",
+    "skipsDevice",
     // Today's count of AI requests, and which AI failed lately.
     "aiUsage",
     "aiTextHealth",
@@ -170,6 +172,11 @@ class SettingsBackupService {
   };
 
   static const _listeningLog = "listening_log.jsonl", _scrobbleQueue = "scrobble_queue.jsonl";
+
+  /// What the app learned from listening, which grows all the time.
+  static const _history = {_listeningLog, "skips.json"};
+  static bool _isHistory(String preference) =>
+      preference.startsWith("playedRecentlyPlays_") || preference.startsWith("playedRecentlyCleared_");
   static const _scrobbleUsers = ["scrobbleListenBrainzUser", "scrobbleLastFmUser"];
 
   Future<File> _localFile(String name) async =>
@@ -191,23 +198,27 @@ class SettingsBackupService {
   ///
   /// Unsent scrobbles are only in a snapshot when [withScrobbles], for an import about to take them away.
   ///
-  /// With [changes] already made to them, they're for [applyChanges].
+  /// With [changes] already made to them, they're for [applyChanges]. Those don't touch what was learned from listening,
+  /// so that's left out, as it is [withHistory] false from what's kept to undo them: undo then doesn't take away what
+  /// was listened to since.
   Future<Uint8List> _collect({
     required bool snapshot,
     bool withScrobbles = false,
     SettingsChanges? changes,
     bool undoable = true,
+    bool withHistory = true,
   }) async {
     final version = await _appVersion();
     final user = _readUser();
     final prefs = <String, Object?>{
       for (final MapEntry(:key, :value) in (await SharedPreferencesAsync().getAll()).entries)
-        if (!leftOut(key) && typeOf(value) != null) key: preferenceToJson(value!),
+        if (!leftOut(key) && typeOf(value) != null && (withHistory || !_isHistory(key))) key: preferenceToJson(value!),
     };
     for (final MapEntry(:key, :value) in changes?.preferences.entries ?? const <MapEntry<String, Object?>>[]) {
       value == null ? prefs.remove(key) : prefs[key] = preferenceToJson(value);
     }
     final files = await localFiles();
+    if (!withHistory) files.removeWhere((name, _) => _history.contains(name));
     if (withScrobbles) {
       files[_scrobbleQueue] = await _localFile(_scrobbleQueue);
     }
@@ -222,6 +233,7 @@ class SettingsBackupService {
       "snapshot": snapshot,
       if (changes != null) "changes": true,
       if (!undoable) "undoable": false,
+      if (!withHistory) "history": false,
     });
     add("preferences.json", prefs);
     add("user.json", user == null ? null : _userToJson(user));
@@ -358,6 +370,7 @@ class SettingsBackupService {
         snapshot: snapshot,
         changes: manifest["changes"] == true,
         undoable: manifest["undoable"] != false,
+        withHistory: manifest["history"] != false,
         preferences: {
           for (final MapEntry(:key, :value) in (json("preferences.json") as Map<String, dynamic>).entries)
             if (!leftOut(key)) key: preference(value as Map<String, dynamic>),
@@ -465,7 +478,10 @@ class SettingsBackupService {
   /// before the last import.
   Future<SettingsRestoreResult> applyChanges(SettingsChanges changes, {required bool undoable}) async {
     try {
-      await _write(await _changes, await _collect(snapshot: true, changes: changes, undoable: undoable));
+      await _write(
+        await _changes,
+        await _collect(snapshot: true, changes: changes, undoable: undoable, withHistory: false),
+      );
     } catch (e) {
       _logger.severe("Couldn't prepare changes to the settings (${e.runtimeType})");
       return SettingsRestoreResult.failed;
@@ -505,7 +521,10 @@ class SettingsBackupService {
       try {
         backup = await _read(await prepared.readAsBytes());
         final withScrobbles = backup.snapshot || await _scrobblesElsewhere(backup, orNowhere: true);
-        await _write(before, await _collect(snapshot: true, withScrobbles: withScrobbles));
+        await _write(
+          before,
+          await _collect(snapshot: true, withScrobbles: withScrobbles, withHistory: backup.withHistory),
+        );
         staged = await _stageFiles(backup);
         await prepared.rename(applying.path);
       } catch (e) {
@@ -613,7 +632,8 @@ class SettingsBackupService {
     final prefs = SharedPreferencesAsync();
     final own = await prefs.getAll();
     for (final key in own.keys) {
-      if (!leftOut(key) && !backup.preferences.containsKey(key)) await prefs.remove(key);
+      if (leftOut(key) || backup.preferences.containsKey(key) || (_isHistory(key) && !backup.withHistory)) continue;
+      await prefs.remove(key);
     }
     for (final MapEntry(:key, :value) in backup.preferences.entries) {
       // Each one written rewrites them all on Android.
@@ -691,6 +711,7 @@ class SettingsBackupService {
     }
     for (final MapEntry(:key, :value) in (await localFiles()).entries) {
       if (key == _listeningLog && !backup.snapshot) continue;
+      if (_history.contains(key) && !backup.withHistory) continue;
       if (!backup.files.containsKey(key)) await value.delete();
     }
     if (ready.dropScrobbles) await _delete(await _localFile(_scrobbleQueue));
@@ -699,16 +720,17 @@ class SettingsBackupService {
   /// The listens in both logs, oldest first, each once. Lines that can't be read are dropped, as they are when loading.
   @visibleForTesting
   static String mergeListens(String own, String imported) {
-    final listens = <String, int>{};
+    final listens = <String, ({int time, String line})>{};
     for (final line in const LineSplitter().convert(own).followedBy(const LineSplitter().convert(imported))) {
       try {
-        listens[line] = (jsonDecode(line) as Map<String, dynamic>)["t"] as int;
+        final listen = jsonDecode(line) as Map<String, dynamic>;
+        listens.putIfAbsent(ListeningLogService.keyOf(listen), () => (time: listen["t"] as int, line: line));
       } catch (_) {
         continue;
       }
     }
-    final lines = listens.keys.toList()..sort((a, b) => listens[a]!.compareTo(listens[b]!));
-    return [for (final line in lines) "$line\n"].join();
+    final sorted = listens.values.toList()..sort((a, b) => a.time.compareTo(b.time));
+    return [for (final listen in sorted) "${listen.line}\n"].join();
   }
 
   /// The last queue belongs to the account that's leaving, so it isn't restored; it stays in the queue history.
@@ -875,6 +897,7 @@ class _Backup {
     required this.snapshot,
     required this.changes,
     required this.undoable,
+    required this.withHistory,
     required this.preferences,
     required this.user,
     required this.alarm,
@@ -889,6 +912,9 @@ class _Backup {
   /// This phone's own settings with changes made to them, rather than ones to go back to.
   final bool changes;
   final bool undoable;
+
+  /// Whether it says anything about what was learned from listening.
+  final bool withHistory;
   bool get undoing => snapshot && !changes;
   final Map<String, Object> preferences;
   final FinampUser? user;

@@ -13,7 +13,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 - **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.111). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,974 tests on 2026-12-31). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,040 tests on 2026-12-31). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -39,6 +39,23 @@ Not done yet:
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
 
+## 1.6.112: listening history of all devices together (2026-12-31)
+
+Part of Server hub → Sync settings, with a switch of its own ("Combine listening history", on unless turned off). **No analyzer update needed**: it uses the vault from 1.6.111. A device on 1.6.111 stops syncing until it's updated, once another one with 1.6.112 has sent something.
+
+1. **What's combined** (`synced_history.dart`, and `_mergeHistory` in `settings_sync_service.dart`): the listening log, the learned skips and the songs heard lately ("Don't repeat songs"). It only grows, so devices put it together right away, without a restart. The last 100 listens or fewer go with the settings, older ones in an encrypted file for each month. Listens alone are sent at most every 10 minutes, and when the app is left. `_State.months` holds which files were read here, and how many of their listens this device has as another account's.
+2. **Skips** (`skip_service.dart`): each device counts its own, so they add up however often they're exchanged. Forgetting a song (or all) keeps a time: skips from before don't count, also when they arrive later. Skips from before 1.6.112 get a name made from what was counted, so the same backup on two devices counts once.
+3. **Accounts:** listens (`u`) and skip counts (`:<account>`) say whose they are and only go to that account's devices. Older ones become the first account's that syncs. On the device itself everything still counts together, as before.
+4. **One restart fewer:** `fetchAtStart` asks the hub while the app starts, for at most a second, so changes are made right away. It runs before user and client certificates are installed: a hub that needs those is asked later, as in 1.6.111.
+5. **Lists per item** (`settings_lists.dart`): blocked artists, resting songs, song transitions, mood notes and DJ voices per station. Lists as 1.6.111 synced them are taken apart, on the hub and in what a device remembers.
+6. **Undoing a join** leaves the listening log, skips and heard songs alone. In 1.6.111 it put the log back to the day of joining. An undo point made by 1.6.111 still does.
+
+Trouble with the history never holds up the settings: it's tried again after 10 minutes, or an hour when the hub has no room (300 files, DJ recordings go first).
+
+Left as they are:
+- "Play On" and SyncPlay count on the device that plays, as before.
+- Two devices whose clocks differ order listens by their own clocks.
+
 ## 1.6.111: the same settings on every device (2026-12-31)
 
 Server hub → Sync settings. Off until turned on, with a password entered once on each device. **Needs the analyzer update** (`hub_vault.py`, `/api/vault`); without it the app says the server needs updating. **On the server since 2026-12-31** (image `finamp-analyzer:runtime-20261231`, the previous one with `hub.py`, `hub_core.py` and `hub_vault.py`). To go back: `compose.yaml.before-settings-sync` and the two `.before-settings-sync` files, with image `runtime-20261230`; it ignores the two new tables.
@@ -51,10 +68,8 @@ Server hub → Sync settings. Off until turned on, with a password entered once 
 
 Reviews: Codex found 8 problems and an independent agent 9 and 5 suspicions. The most serious ones: what the DJ said lately and the sound settings a Bluetooth profile switches were synced as if chosen by the user, a damaged smart playlists file removed them everywhere, and settings of another account on the device were included. The rechecks found ten smaller gaps, mostly for a start cut short at the wrong moment. All fixed, each with a test. Left as they are:
 - When two devices change the same setting within half a minute, the one that syncs last wins, as a change counts from when it's noticed.
-- Lists such as blocked artists are one setting: changed on two devices before either restarts, only the newest list stays.
+- Lists such as blocked artists were one setting (per item since 1.6.112).
 - A new quick action offered in an update (`_addPlusQuickActions`) changes the home layout as if the user did. When adding one, make sure a device that updates late doesn't send its old layout.
-
-Not in it yet: learned skips and listening history, which have to be combined rather than replaced (planned for 1.6.112).
 
 ## 1.6.110: failed taps say so, smart playlists stay whole (2026-12-31)
 
@@ -231,6 +246,7 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 
 ## To check next
 
+- **1.6.112 on two devices:** both on 1.6.112. Play and skip some songs on one: the other's Year in Music and learned skips should show them after both have synced (up to 10 minutes later). Change a setting on one and open the app on the other: it should be there right away, without a restart. Block an artist on each before syncing: both should stay blocked.
 - **1.6.111 on two devices:** turn on Server hub → Sync settings on one, join from the other, and see that both have the same theme and home screen. Change something on one: the other should say so within half a minute while it's open, and have it after "Restart now". Also: connect a Bluetooth device with a sound profile, which shouldn't change the other device.
 - **1.6.110 on the phone:** in airplane mode (not the app's offline mode), tap "More like this" or "Go to album": it should say it couldn't connect. Ask for a playlist by voice in the car: it should stay on.
 - **1.6.109 on the phone:** view a playlist sorted by name, edit it and take out one song: the others should keep the playlist's own order. Scroll through covers with a bad signal: they should come back by themselves. Untick a playlist in the add-to-playlist menu and close it straight away.

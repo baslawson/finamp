@@ -48,7 +48,7 @@ class ServerSyncService {
       onStateChange: (state) {
         _foreground = state == AppLifecycleState.resumed;
         // What was just changed goes up before the app is put aside.
-        if (state == AppLifecycleState.hidden) unawaited(SettingsSyncService.instance.sync());
+        if (state == AppLifecycleState.hidden) unawaited(SettingsSyncService.instance.sync(leaving: true));
       },
       onResume: () => unawaited(sync()),
     );

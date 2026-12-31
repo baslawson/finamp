@@ -29,7 +29,7 @@ class SettingsSyncScreen extends StatefulWidget {
 class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
   late final _service = widget.service ?? SettingsSyncService.instance;
   bool _busy = false;
-  bool _withKeys = true;
+  bool _withKeys = true, _withHistory = true;
 
   @override
   void initState() {
@@ -100,7 +100,9 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
     );
     if (password == null || !mounted) return;
     await _run(() async {
-      await _service.start(password, withKeys: _keysWanted);
+      await _service.start(password, withKeys: _keysWanted, withHistory: _historyWanted);
+      // What was listened to follows.
+      unawaited(_service.sync());
       GlobalSnackbar.message((context) => context.l10n.settingsSyncStarted, isConfirmation: true);
     });
   }
@@ -116,12 +118,20 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
     if (password == null || !mounted) return;
     if (!await _confirm(context.l10n.settingsSyncUseConfirm, context.l10n.settingsBackupContinue) || !mounted) return;
     await _run(() async {
-      await _service.join(password, withKeys: _keysWanted);
+      await _service.join(password, withKeys: _keysWanted, withHistory: _historyWanted);
       await _restart();
     });
   }
 
   bool get _keysWanted => _service.enabled ? _service.withKeys : _withKeys;
+
+  bool get _historyWanted => _service.enabled ? _service.withHistory : _withHistory;
+
+  Future<void> _setWithHistory(bool value) async {
+    if (!_service.enabled) return setState(() => _withHistory = value);
+    await _run(() => _service.setWithHistory(value));
+    unawaited(_service.sync());
+  }
 
   Future<void> _remove() async {
     if (await _confirm(context.l10n.settingsSyncRemoveConfirm, context.l10n.settingsSyncRemoveButton) && mounted) {
@@ -169,6 +179,12 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
                   : (value) => _service.enabled
                         ? unawaited(_run(() => _service.setWithKeys(value)))
                         : setState(() => _withKeys = value),
+            ),
+            SwitchListTile(
+              title: Text(context.l10n.settingsSyncWithHistory),
+              subtitle: Text(context.l10n.settingsSyncWithHistorySubtitle),
+              value: _historyWanted,
+              onChanged: _busy ? null : (value) => unawaited(_setWithHistory(value)),
             ),
             if (_service.enabled)
               ..._on(context)

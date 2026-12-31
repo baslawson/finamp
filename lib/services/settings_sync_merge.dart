@@ -46,7 +46,7 @@ class SettingsSyncPlan {
 /// playlist.
 abstract final class SettingsSyncMerge {
   /// Not a digest of anything: the hub's value hasn't been taken over yet.
-  static const _notTaken = "?";
+  static const notTaken = "?";
 
   /// Short for a value, to see whether it's still the same. Empty when there's none.
   static String digest(Object? value) =>
@@ -78,8 +78,8 @@ abstract final class SettingsSyncMerge {
     for (final MapEntry(:key, value: setting) in hub.entries) {
       // Removed elsewhere, but never the same as here: this device's own.
       if (setting.value == null && !agreed.containsKey(key)) continue;
-      if (!these(key) || digest(setting.value) == (agreed[key]?.hub ?? _notTaken)) continue;
-      agreed[key] = (hub: _notTaken, here: digest(local[key]));
+      if (!these(key) || digest(setting.value) == (agreed[key]?.hub ?? notTaken)) continue;
+      agreed[key] = (hub: notTaken, here: digest(local[key]));
     }
   }
 
@@ -139,7 +139,7 @@ abstract final class SettingsSyncMerge {
       } else {
         // An edit that lost isn't one any more, or it would come back as a new one. The hub's value is still to be
         // taken over, which [waiting] sees from the hub's side.
-        next[key] = (hub: edited ? _notTaken : before?.hub ?? "", here: here);
+        next[key] = (hub: edited ? notTaken : before?.hub ?? "", here: here);
       }
     }
     return SettingsSyncPlan(settings: settings, agreed: next, send: send);

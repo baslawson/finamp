@@ -6,14 +6,19 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
+import 'package:finamp/services/listening_log_service.dart';
+import 'package:finamp/services/played_recently.dart';
 import 'package:finamp/services/radio_preferences.dart';
 import 'package:finamp/services/safe_file.dart';
 import 'package:finamp/services/server_hub_service.dart';
 import 'package:finamp/services/settings_backup_service.dart';
 import 'package:finamp/services/settings_fields.dart';
+import 'package:finamp/services/settings_lists.dart';
 import 'package:finamp/services/settings_sync_merge.dart';
 import 'package:finamp/services/settings_vault.dart';
+import 'package:finamp/services/skip_service.dart';
 import 'package:finamp/services/sync_upload_cache.dart';
+import 'package:finamp/services/synced_history.dart';
 import 'package:flutter/foundation.dart';
 import 'package:get_it/get_it.dart';
 import 'package:isar/isar.dart';
@@ -55,11 +60,14 @@ typedef SettingsSyncHub = Future<dynamic> Function(String method, String path, {
 /// Changes here are sent while the app runs. Those from other devices are only fetched then: [applyWaiting] makes them
 /// as the app next starts, before anything has read a setting, as services keep theirs in memory and would write the old
 /// ones back.
+///
+/// What was listened to and skipped goes along, and is put together on each device right away ([SyncedHistory]).
 class SettingsSyncService extends ChangeNotifier {
   SettingsSyncService({
     SettingsBackupService? backup,
     Future<Directory> Function()? supportDirectory,
     Future<SettingsSyncHub?> Function()? connect,
+    Future<SettingsSyncHub?> Function(FinampUser user)? connectAtStart,
     String Function()? account,
     FinampUser? Function()? storedUser,
     Future<int> Function()? appBuild,
@@ -67,6 +75,7 @@ class SettingsSyncService extends ChangeNotifier {
   }) : _backup = backup ?? SettingsBackupService.instance,
        _supportDirectory = supportDirectory ?? getApplicationSupportDirectory,
        _connect = connect ?? _connectToHub,
+       _connectAtStart = connectAtStart ?? _connectToHubAtStart,
        _account = account ?? (() => RadioPreferencesStore.scope),
        _storedUser = storedUser ?? (() => GetIt.instance<Isar>().finampUsers.getSync(0)),
        _appBuild = appBuild ?? _installedBuild,
@@ -78,6 +87,7 @@ class SettingsSyncService extends ChangeNotifier {
   final SettingsBackupService _backup;
   final Future<Directory> Function() _supportDirectory;
   final Future<SettingsSyncHub?> Function() _connect;
+  final Future<SettingsSyncHub?> Function(FinampUser user) _connectAtStart;
   final String Function() _account;
   final FinampUser? Function() _storedUser;
   final Future<int> Function() _appBuild;
@@ -140,7 +150,9 @@ class SettingsSyncService extends ChangeNotifier {
     "hub.",
     "radio.preferences.",
     "radio.stations.",
+    // What was heard goes with the history.
     "playedRecentlyPlays_",
+    "playedRecentlyCleared_",
     // Which lines the DJ said lately.
     "djVoiceChoices_",
     // Ratings this device replaced on the server, to put back.
@@ -216,7 +228,10 @@ class SettingsSyncService extends ChangeNotifier {
             !ownPreferences.contains(name) &&
             !ownPreferencePrefixes.any(name.startsWith) &&
             _accounts.allMatches(name).every((match) => match.group(0) == account) &&
-            (withKeys || !_keys.hasMatch(name)),
+            (withKeys || !_keys.hasMatch(name)) &&
+            !SettingsLists.isList(name),
+      "i/" =>
+        SettingsLists.isList(name) && _accounts.allMatches(_listOf(key)).every((match) => match.group(0) == account),
       "s/" => !ownFields.contains(int.tryParse(name) ?? 0),
       // Only names the app itself writes, so nothing can land outside the support directory.
       "f/" =>
@@ -229,12 +244,19 @@ class SettingsSyncService extends ChangeNotifier {
     };
   }
 
+  /// An item in a list is called after the preference with that list, then what tells it from the others.
+  static String _listOf(String key) => key.substring(2, key.indexOf(" "));
+  static String _itemOf(String key) => key.substring(key.indexOf(" ") + 1);
+
   bool _isSynced(_State state, String key) =>
       isSynced(key, withKeys: state.withKeys, account: state.account) && !_tooLarge.contains(key);
 
   /// What was made or entered by the user, so joining never takes it away.
   static bool _made(String key) =>
-      key.startsWith("f/") || key.startsWith("l/") || (key.startsWith("p/") && _keys.hasMatch(key.substring(2)));
+      key.startsWith("f/") ||
+      key.startsWith("l/") ||
+      key.startsWith("i/") ||
+      (key.startsWith("p/") && _keys.hasMatch(key.substring(2)));
 
   // ---- This device's share ----
 
@@ -260,6 +282,9 @@ class SettingsSyncService extends ChangeNotifier {
   SettingsSyncProblem? get problem => enabled ? _problem : null;
   bool get withKeys => _state?.withKeys ?? true;
 
+  /// Whether what's listened to and skipped is synced too.
+  bool get withHistory => _state?.withHistory ?? true;
+
   /// How many changes from other devices are made when the app next starts.
   int get waiting => enabled ? _waiting : 0;
 
@@ -276,7 +301,9 @@ class SettingsSyncService extends ChangeNotifier {
 
   Future<void> load() async {
     if (_loaded) return;
-    _state = await SafeFile.readJson(await _stateFile, (json) => _State.fromJson(json as Map<String, dynamic>));
+    final state = await SafeFile.readJson(await _stateFile, (json) => _State.fromJson(json as Map<String, dynamic>));
+    if (state != null) await _takeKnownListsApart(state);
+    _state = state;
     _loaded = true;
     notifyListeners();
   }
@@ -302,10 +329,13 @@ class SettingsSyncService extends ChangeNotifier {
       if (identical(state, _state)) await _save(state);
       rethrow;
     }
+    final preferences = await SharedPreferencesAsync().getAll();
     final settings = <String, Object>{
-      for (final MapEntry(:key, :value) in (await SharedPreferencesAsync().getAll()).entries)
-        if (SettingsBackupService.typeOf(value) != null)
+      for (final MapEntry(:key, :value) in preferences.entries)
+        if (SettingsBackupService.typeOf(value) != null && !SettingsLists.isList(key))
           "p/$key": SettingsBackupService.preferenceToJson(_hasVolumes(key) ? withoutVolumes(value!) : value!),
+      for (final MapEntry(:key, :value) in preferences.entries)
+        if (SettingsLists.isList(key) && value is String) ..._listItems(key, value),
       for (final MapEntry(:key, :value) in SettingsFields.of(FinampSettingsHelper.finampSettings).entries)
         "s/$key": base64Encode(value),
       for (final rules in playlists) "l/${rules["id"]}": rules..remove("lastSync"),
@@ -313,6 +343,18 @@ class SettingsSyncService extends ChangeNotifier {
     if (!await (await _localFile(_smartPlaylists)).exists()) {
       // The app never deletes it, so it was put aside as it couldn't be read.
       _forgetPlaylists(state);
+    }
+    // Likewise for a list that can't be read or that's gone: the app only ever empties one.
+    bool readable(String list) => switch (preferences[list]) {
+      final String value => SettingsLists.items(list, value) != null,
+      _ => false,
+    };
+    final lists = {
+      for (final key in state.agreed.keys)
+        if (key.startsWith("i/")) _listOf(key),
+    };
+    for (final list in lists.where((list) => !readable(list))) {
+      state.agreed.removeWhere((key, _) => key.startsWith("i/$list "));
     }
     SettingsSyncMerge.takeNew(local: settings, agreed: state.agreed, synced: (key) => _isSynced(state, key));
     final sizes = <String, _FileName>{};
@@ -338,6 +380,11 @@ class SettingsSyncService extends ChangeNotifier {
 
   /// Has the smart playlists come back from the hub, instead of going everywhere else too.
   static void _forgetPlaylists(_State state) => state.agreed.removeWhere((key, _) => key.startsWith("l/"));
+
+  static Map<String, Object> _listItems(String list, String value) => {
+    for (final MapEntry(key: item, :value) in (SettingsLists.items(list, value) ?? const <String, Object>{}).entries)
+      "i/$list $item": _hasVolumes(list) ? _withVolumesOf(value, null)! : value,
+  };
 
   /// DJ voices are kept with how loud the DJ is, which is for each device by itself.
   static bool _hasVolumes(String preference) =>
@@ -380,15 +427,16 @@ class SettingsSyncService extends ChangeNotifier {
   // ---- Syncing ----
 
   /// Sends what changed here and fetches what changed elsewhere. Without [force], failures only make it wait longer.
-  Future<void> sync({bool force = false}) async {
-    if (_syncing && !force) return;
+  /// What was listened to waits until it's worth a request, unless the user is [leaving] the app.
+  Future<void> sync({bool force = false, bool leaving = false}) async {
+    if (_syncing && !force && !leaving) return;
     return _oneByOne(() async {
       _syncing = true;
       try {
         await load();
         final state = _state;
         if (state == null || !enabled || state.joining) return;
-        await _syncState(state, force: force);
+        await _syncState(state, force: force, leaving: leaving);
       } catch (e) {
         _retries.failed();
         _logger.info("The settings sync didn't go through (${e.runtimeType})");
@@ -406,7 +454,7 @@ class SettingsSyncService extends ChangeNotifier {
     return result;
   }
 
-  Future<void> _syncState(_State state, {required bool force}) async {
+  Future<void> _syncState(_State state, {required bool force, required bool leaving}) async {
     if (state.build > await _appBuild()) {
       // Went back to an older version of the app here.
       _problem = SettingsSyncProblem.newerVersion;
@@ -434,8 +482,12 @@ class SettingsSyncService extends ChangeNotifier {
         _problem = status["id"] == null ? SettingsSyncProblem.removed : SettingsSyncProblem.passwordChanged;
         return;
       }
-      if (status["revision"] != state.revision && !await _fetch(state, hub, status["revision"] as int)) return;
-      if (await _merge(state, hub, _clock(status))) break;
+      // The history isn't kept here, as it's mostly in the app already: fetched once after each start.
+      if ((status["revision"] != state.revision || _history == null) &&
+          !await _fetch(state, hub, status["revision"] as int)) {
+        return;
+      }
+      if (await _merge(state, hub, _clock(status), force: force, leaving: leaving)) break;
       // Another device was first, or files didn't fit: again with what's there now.
       if (attempt == 9) throw StateError("The hub's settings kept changing.");
     }
@@ -443,6 +495,7 @@ class SettingsSyncService extends ChangeNotifier {
     state.lastSync = _now();
     await _save(state);
     _retries.succeeded();
+    if (force && _historyFailure != null) throw _historyFailure!;
   }
 
   int _clock(Map<String, dynamic> status) => ((status["time"] as num) * 1000).round() - _now().millisecondsSinceEpoch;
@@ -450,25 +503,45 @@ class SettingsSyncService extends ChangeNotifier {
   /// Takes in the hub's settings. False when they need a newer version of the app.
   Future<bool> _fetch(_State state, SettingsSyncHub hub, int revision) async {
     if (revision == _tooNew) return false;
+    final (:answer, :contents) = await _settingsOn(hub, state);
+    if (contents == null) throw StateError("The hub's settings were replaced.");
+    return _takeIn(state, answer, contents);
+  }
+
+  /// The hub's answer and the [contents] of its settings, null if they aren't the ones synced here.
+  static Future<({Map<String, dynamic> answer, Map<String, dynamic>? contents})> _settingsOn(
+    SettingsSyncHub hub,
+    _State state,
+  ) async {
     final answer = Map<String, dynamic>.from(await hub("GET", "/api/vault/settings") as Map);
-    if (answer["id"] != state.id) throw StateError("The hub's settings were replaced.");
-    final contents = await state.vault.open(base64Decode(answer["payload"] as String)) as Map<String, dynamic>;
+    return (
+      answer: answer,
+      contents: answer["id"] == state.id
+          ? await state.vault.open(base64Decode(answer["payload"] as String)) as Map<String, dynamic>
+          : null,
+    );
+  }
+
+  Future<bool> _takeIn(_State state, Map<String, dynamic> answer, Map<String, dynamic> contents) async {
     if (contents["build"] as int > await _appBuild()) {
       _tooNew = answer["revision"] as int;
       _problem = SettingsSyncProblem.newerVersion;
       return false;
     }
     final settings = _settingsFrom(contents);
+    _takeListsApart(settings, known: state.settings);
     for (final MapEntry(:key, :value) in state.settings.entries) {
       // The hub never goes back in time, so it was restored from a backup: what was synced since goes there again.
       if (value.changed <= (settings[key]?.changed ?? -1)) continue;
+      // That something is gone needn't be sent to a hub that doesn't have it.
+      state.resend |= value.value != null || settings.containsKey(key);
       settings[key] = value;
-      state.resend = true;
     }
     state
       ..revision = answer["revision"] as int
       ..build = contents["build"] as int
       ..settings = settings;
+    _history = SyncedHistory.fromJson(contents["history"] as Map<String, dynamic>?);
     return true;
   }
 
@@ -477,8 +550,75 @@ class SettingsSyncService extends ChangeNotifier {
       key: SyncedSetting.fromJson(value as Map<String, dynamic>),
   };
 
+  static bool _isWholeList(String key) => key.startsWith("p/") && SettingsLists.isList(key.substring(2));
+
+  /// Takes the lists in the hub's [settings] apart that version 1.6.111 synced as a whole. Items it no longer has,
+  /// but that are among those [known] from before, were removed.
+  static void _takeListsApart(Map<String, SyncedSetting> settings, {required Map<String, SyncedSetting> known}) {
+    for (final key in settings.keys.where(_isWholeList).toList()) {
+      final whole = settings.remove(key)!, list = key.substring(2);
+      SyncedSetting as(Object? value) => SyncedSetting(value, changed: whole.changed, device: whole.device);
+      for (final MapEntry(key: item, :value) in _itemsOfWhole(list, whole).entries) {
+        settings.putIfAbsent(item, () => as(value));
+      }
+      for (final MapEntry(key: item, value: before) in known.entries) {
+        if (item.startsWith("i/$list ") && before.value != null && before.changed <= whole.changed) {
+          settings.putIfAbsent(item, () => as(null));
+        }
+      }
+    }
+  }
+
+  static Map<String, Object> _itemsOfWhole(String list, SyncedSetting whole) {
+    if (whole.value == null) return const {};
+    final value = SettingsBackupService.preference(whole.value! as Map<String, dynamic>);
+    return value is String ? _listItems(list, value) : const {};
+  }
+
+  /// The same for what this device remembers of them, so that what was changed here or elsewhere just before the app
+  /// was updated still counts as that.
+  static Future<void> _takeKnownListsApart(_State state) async {
+    final keys = {...state.settings.keys, ...state.agreed.keys}.where(_isWholeList).toList();
+    if (keys.isEmpty) return;
+    final own = await SharedPreferencesAsync().getAll(allowList: {for (final key in keys) key.substring(2)});
+    for (final key in keys) {
+      final list = key.substring(2);
+      final whole = state.settings.remove(key), agreed = state.agreed.remove(key);
+      state.edits.remove(key);
+      if (whole == null) continue;
+      final there = _itemsOfWhole(list, whole);
+      SyncedSetting as(Object? value) => SyncedSetting(value, changed: whole.changed, device: whole.device);
+      state.settings.addAll({for (final MapEntry(key: item, :value) in there.entries) item: as(value)});
+      if (agreed == null) continue;
+      final value = own[list];
+      final here = value is String ? _listItems(list, value) : const <String, Object>{};
+      final now = value == null
+          ? null
+          : SettingsBackupService.preferenceToJson(_hasVolumes(list) ? withoutVolumes(value) : value);
+      if (SettingsSyncMerge.digest(now) == agreed.here) {
+        // Nothing was changed here since: the hub's are to be taken over.
+        for (final MapEntry(key: item, :value) in here.entries) {
+          state.agreed[item] = (hub: SettingsSyncMerge.notTaken, here: SettingsSyncMerge.digest(value));
+          if (!there.containsKey(item)) state.settings[item] = as(null);
+        }
+      } else if (SettingsSyncMerge.digest(whole.value) == agreed.hub) {
+        // Only here.
+        for (final MapEntry(key: item, :value) in there.entries) {
+          final digest = SettingsSyncMerge.digest(value);
+          state.agreed[item] = (hub: digest, here: digest);
+        }
+      }
+    }
+  }
+
   /// Merges with the hub's settings as last fetched and sends the result. False if that has to be done again.
-  Future<bool> _merge(_State state, SettingsSyncHub hub, int clock) async {
+  Future<bool> _merge(
+    _State state,
+    SettingsSyncHub hub,
+    int clock, {
+    required bool force,
+    required bool leaving,
+  }) async {
     final local = await _gather(state);
     bool synced(String key) => _isSynced(state, key);
     if (state.keysAgain) {
@@ -505,7 +645,42 @@ class SettingsSyncService extends ChangeNotifier {
       device: state.device,
       clock: clock,
     );
-    if ((plan.send || state.resend) && !await _send(state, hub, plan.settings)) return false;
+    final settingsGo = plan.send || state.resend;
+    var more = await _mergeHistory(state, hub, now: force || leaving || settingsGo, force: force);
+    if (more != null && _fileNames(plan.settings).length + more.history.months.length > _mostFiles) {
+      // Recordings go first.
+      _noRoomForHistory();
+      more = null;
+    }
+    if (settingsGo || more != null) {
+      final before = state.revision, withoutMore = _history!;
+      var sent = more == null;
+      if (more != null) {
+        try {
+          if (!await _send(state, hub, plan.settings, more.history)) return false;
+          sent = true;
+        } on ServerHubException catch (e) {
+          if (e.status != 413) rethrow;
+          // Too much with the new history: the settings go all the same.
+          _noRoomForHistory();
+          more = null;
+        }
+      }
+      if (more == null && settingsGo) {
+        if (!await _send(state, hub, plan.settings, withoutMore)) return false;
+        sent = true;
+      }
+      if (sent && _historyTaken == before) _historyTaken = state.revision;
+      if (more != null) {
+        if (more.elsewhere case final elsewhere?) {
+          state.months = {
+            for (final MapEntry(:key, :value) in _history!.months.entries) value.name: elsewhere[key] ?? 0,
+          };
+        }
+        // Not when the hub had lost a month: that's to be sent again.
+        if (_history!.months.length == more.history.months.length) _historyShared = more.shared;
+      }
+    }
     state
       ..resend = false
       ..keysAgain = false
@@ -519,6 +694,218 @@ class SettingsSyncService extends ChangeNotifier {
     await _save(state);
     _countWaiting(state, local);
     return true;
+  }
+
+  // ---- What was listened to ----
+
+  /// The history on the hub at [_State.revision], once fetched since the app started.
+  SyncedHistory? _history;
+
+  /// The months in it that were needed, by the name of their file.
+  final _monthFiles = <String, Listens>{};
+  DateTime? _historySent;
+
+  /// When it's tried again, after the hub had no room for it.
+  DateTime? _historyRoom;
+  void _noRoomForHistory() => _historyRoom = _now().add(const Duration(hours: 1));
+
+  /// What went wrong with it the last time, and when it's tried again.
+  Object? _historyFailure;
+  DateTime? _historyRetry;
+
+  /// A song is played every few minutes, and each time all devices would fetch it.
+  static const _historyEvery = Duration(minutes: 10);
+
+  /// The hub's revision whose history is in the app here.
+  int? _historyTaken;
+
+  /// How often what's here had changed when the hub last had all of it.
+  ({int listens, int skips, int heard})? _historyShared;
+
+  /// Adds what other devices have to what this one has. Returns what the hub then should have, or null if that isn't
+  /// more or, unless it's to be sent [now], can wait. After a failure it's only tried again later, or with [force].
+  Future<_MoreHistory?> _mergeHistory(
+    _State state,
+    SettingsSyncHub hub, {
+    required bool now,
+    required bool force,
+  }) async {
+    if (!state.withHistory) return null;
+    if (!force && (_historyRetry?.isAfter(_now()) ?? false)) return null;
+    _historyFailure = _historyRetry = null;
+    final taken = _historyTaken == state.revision;
+    final here = (listens: ListeningLogService.changes, skips: SkipService.changes, heard: PlayedRecently.changes);
+    if (taken && _historyShared == here) return null;
+    final sent = _historySent;
+    if (force) _historyRoom = null;
+    final wait =
+        (_historyRoom?.isAfter(_now()) ?? false) ||
+        (!now && sent != null && _now().difference(sent).abs() < _historyEvery);
+    if (taken && wait) return null;
+    try {
+      return await _combineHistory(state, hub, wait: wait);
+    } catch (e) {
+      // The settings go all the same.
+      _logger.warning("Couldn't combine the listening history (${e.runtimeType})");
+      _historyFailure = e;
+      _historyRetry = _now().add(_historyEvery);
+      return null;
+    }
+  }
+
+  Future<_MoreHistory?> _combineHistory(_State state, SettingsSyncHub hub, {required bool wait}) async {
+    final onHub = _history!;
+    final skipsBefore = SkipService.changes, heardBefore = PlayedRecently.changes;
+    final skips = await SkipService.combine(onHub.skips, ofAccount: state.account, now: _now());
+    final heard = await PlayedRecently.combine(onHub.heard, ofAccount: state.account);
+    final (:more, :changes) = await _combineListens(state, hub, onHub);
+    _historyTaken = state.revision;
+    // Whatever is added from here on is still to be sent.
+    final shared = (listens: changes, skips: skips?.changes ?? skipsBefore, heard: heard?.changes ?? heardBefore);
+    if (more == null && skips?.more != true && heard?.more != true) {
+      _historyShared = shared;
+      return null;
+    }
+    if (wait) return null;
+    try {
+      final history = onHub.copyWith(
+        listens: more?.recent,
+        months: more == null ? null : await _sendMonths(state, hub, more.months, more.changed),
+        skips: skips?.all,
+        heard: heard?.all,
+      );
+      return (history: history, shared: shared, elsewhere: more?.elsewhere);
+    } on ServerHubException catch (e) {
+      if (e.status != 413) rethrow;
+      // The settings go all the same.
+      _noRoomForHistory();
+      return null;
+    }
+  }
+
+  /// Adds other devices' listens to the log here. Returns what the hub should have if this device knows more: the
+  /// recent ones, and the months to be sent as they've changed. With how often the log had changed by then.
+  Future<({_MoreListens? more, int changes})> _combineListens(
+    _State state,
+    SettingsSyncHub hub,
+    SyncedHistory onHub,
+  ) async {
+    _monthFiles.removeWhere((name, _) => !onHub.fileNames.contains(name));
+    var changes = ListeningLogService.changes;
+    var (listens: log, :unsettled) = await ListeningLogService.ofAccount(state.account);
+    var listens = SyncedHistory.byKey(log);
+    var byMonth = SyncedHistory.byMonth(listens);
+    final months = {...onHub.months};
+    final recent = SyncedHistory.byKey(onHub.listens);
+    final added = {...recent};
+    final fetched = <String, Listens>{};
+    for (final MapEntry(key: month, value: file) in onHub.months.entries) {
+      final elsewhere = state.months[file.name];
+      if (elsewhere != null && (byMonth[month]?.length ?? 0) + elsewhere >= file.count) continue;
+      final contents = await _month(state, hub, file.name);
+      if (contents == null) {
+        // Lost by the hub, or replaced just now, which makes this device start over.
+        months.remove(month);
+      } else {
+        fetched[month] = contents;
+        added.addAll(contents);
+      }
+    }
+    added.removeWhere((key, _) => listens.containsKey(key));
+    if (added.isNotEmpty || unsettled) {
+      await ListeningLogService.combine(added.values.toList(), account: state.account);
+      changes = ListeningLogService.changes;
+      log = (await ListeningLogService.ofAccount(state.account)).listens;
+      listens = SyncedHistory.byKey(log);
+      byMonth = SyncedHistory.byMonth(listens);
+    }
+    // Some can be here as another account's, as in a backup: those aren't among [listens], and count as known.
+    int notHere(Listens? some) => some?.keys.where((key) => !listens.containsKey(key)).length ?? 0;
+    final elsewhere = {
+      for (final MapEntry(key: month, value: file) in months.entries)
+        month: fetched.containsKey(month) ? notHere(fetched[month]) : state.months[file.name]!,
+    };
+    state.months = {for (final MapEntry(key: month, value: file) in months.entries) file.name: elsewhere[month]!};
+
+    final recentByMonth = SyncedHistory.byMonth(recent);
+    final unsent = <String, Map<String, dynamic>>{};
+    for (final MapEntry(key: month, value: here) in byMonth.entries) {
+      final file = months[month];
+      final late = recentByMonth[month];
+      final known = (file?.count ?? 0) - (elsewhere[month] ?? 0) + (late?.length ?? 0) - notHere(late);
+      if (here.length <= known) continue;
+      final there = file == null ? const <String, Map<String, dynamic>>{} : await _month(state, hub, file.name);
+      if (there == null) months.remove(month);
+      unsent.addAll({
+        for (final MapEntry(:key, :value) in here.entries)
+          if (!(there?.containsKey(key) ?? false) && !recent.containsKey(key)) key: value,
+      });
+    }
+    if (unsent.isEmpty) return (more: null, changes: changes);
+    final all = {...recent, ...unsent};
+    if (all.length <= SyncedHistory.mostListens) {
+      return (
+        more: (recent: all.values.toList(), months: months, changed: const <String, Listens>{}, elsewhere: elsewhere),
+        changes: changes,
+      );
+    }
+    final changed = <String, Listens>{};
+    for (final MapEntry(key: month, value: more) in SyncedHistory.byMonth(all).entries) {
+      final file = months[month];
+      final all = changed[month] = {...?file == null ? null : await _month(state, hub, file.name), ...more};
+      elsewhere[month] = notHere(all);
+    }
+    return (
+      more: (recent: const <Map<String, dynamic>>[], months: months, changed: changed, elsewhere: elsewhere),
+      changes: changes,
+    );
+  }
+
+  /// The listens in a month's file, or null if the hub doesn't have it.
+  Future<Listens?> _month(_State state, SettingsSyncHub hub, String name) async {
+    final known = _monthFiles[name];
+    if (known != null) return known;
+    final Map<dynamic, dynamic> answer;
+    try {
+      answer = await hub("GET", "/api/vault/files/${state.id}/$name") as Map;
+    } on ServerHubException catch (e) {
+      if (e.status == 404) return null;
+      rethrow;
+    }
+    try {
+      final file = await state.vault.openFile(name, base64Decode(answer["payload"] as String));
+      return _monthFiles[name] = await SyncedHistory.unpack(file);
+    } on SettingsVaultException {
+      // Damaged, which is as good as lost.
+      return null;
+    }
+  }
+
+  Future<Map<String, HistoryMonth>> _sendMonths(
+    _State state,
+    SettingsSyncHub hub,
+    Map<String, HistoryMonth> months,
+    Map<String, Listens> changed,
+  ) async {
+    final all = {...months};
+    for (final MapEntry(key: month, value: listens) in changed.entries) {
+      final contents = await SyncedHistory.pack(listens);
+      final name = state.vault.fileName(contents);
+      await hub("PUT", "/api/vault/files/${state.id}/$name", body: await state.vault.sealFile(name, contents));
+      _monthFiles[name] = listens;
+      all[month] = (name: name, count: listens.length);
+    }
+    return all;
+  }
+
+  void _forgetHistory() {
+    _history = null;
+    _historyTaken = null;
+    _historyShared = null;
+    _historySent = null;
+    _historyRoom = null;
+    _historyFailure = _historyRetry = null;
+    _monthFiles.clear();
   }
 
   /// Called when changes from other devices first wait for a restart.
@@ -541,8 +928,13 @@ class SettingsSyncService extends ChangeNotifier {
   };
 
   /// Saves [settings] on the hub, their files first. False if another device was first or files didn't fit.
-  Future<bool> _send(_State state, SettingsSyncHub hub, Map<String, SyncedSetting> settings) async {
-    final names = _fileNames(settings);
+  Future<bool> _send(
+    _State state,
+    SettingsSyncHub hub,
+    Map<String, SyncedSetting> settings,
+    SyncedHistory history,
+  ) async {
+    final names = {..._fileNames(settings), ...history.fileNames};
     final present = names.isEmpty
         ? const <String>{}
         : {...((await hub("GET", "/api/vault/files/${state.id}") as Map)["files"] as List).cast<String>()};
@@ -591,7 +983,9 @@ class SettingsSyncService extends ChangeNotifier {
         if (e.status != 413) rethrow;
       }
     }
-    final payload = await state.vault.seal({"build": await _appBuild(), "settings": settings});
+    // A month the hub lost is sent again by a device that has its listens.
+    final sent = history.copyWith(months: {...history.months}..removeWhere((_, file) => !present.contains(file.name)));
+    final payload = await state.vault.seal({"build": await _appBuild(), "settings": settings, "history": sent});
     try {
       final answer = await hub(
         "PUT",
@@ -606,6 +1000,8 @@ class SettingsSyncService extends ChangeNotifier {
       state
         ..revision = (answer as Map)["revision"] as int
         ..build = await _appBuild();
+      _history = sent;
+      _historySent = _now();
       return true;
     } on ServerHubException catch (e) {
       if (e.status == 409) return false;
@@ -663,11 +1059,11 @@ class SettingsSyncService extends ChangeNotifier {
 
   /// Puts this device's settings on the hub, encrypted with [password], in place of any that are there. Other devices
   /// then need that password.
-  Future<void> start(String password, {required bool withKeys}) => _oneByOne(() async {
+  Future<void> start(String password, {required bool withKeys, bool withHistory = true}) => _oneByOne(() async {
     final hub = await _hub();
     final random = Random.secure();
     final id = [for (var i = 0; i < 16; i++) random.nextInt(256).toRadixString(16).padLeft(2, "0")].join();
-    final state = _newState(id, await SettingsVault.create(password), withKeys);
+    final state = _newState(id, await SettingsVault.create(password), withKeys)..withHistory = withHistory;
     _tooLarge.clear();
     for (var attempt = 0; ; attempt++) {
       final status = Map<String, dynamic>.from(await hub("GET", "/api/vault") as Map);
@@ -678,7 +1074,7 @@ class SettingsSyncService extends ChangeNotifier {
         for (final MapEntry(:key, :value) in local.entries)
           key: SyncedSetting(value, changed: now, device: state.device),
       };
-      if (await _send(state, hub, settings)) {
+      if (await _send(state, hub, settings, const SyncedHistory())) {
         state
           ..settings = settings
           ..agreed = {
@@ -695,7 +1091,7 @@ class SettingsSyncService extends ChangeNotifier {
 
   /// Has the settings on the hub replace this device's when the app next starts. Throws a [SettingsVaultException] if
   /// [password] is wrong.
-  Future<void> join(String password, {required bool withKeys}) => _oneByOne(() async {
+  Future<void> join(String password, {required bool withKeys, bool withHistory = true}) => _oneByOne(() async {
     final hub = await _hub();
     final answer = Map<String, dynamic>.from(await hub("GET", "/api/vault/settings") as Map);
     final payload = base64Decode(answer["payload"] as String);
@@ -706,10 +1102,12 @@ class SettingsSyncService extends ChangeNotifier {
     }
     _tooLarge.clear();
     final state = _newState(answer["id"] as String, vault, withKeys)
+      ..withHistory = withHistory
       ..revision = answer["revision"] as int
       ..build = contents["build"] as int
       ..settings = _settingsFrom(contents)
       ..joining = true;
+    _takeListsApart(state.settings, known: const {});
     await _gather(state);
     await _fetchFiles(state, hub);
     await _adopt(state);
@@ -723,6 +1121,7 @@ class SettingsSyncService extends ChangeNotifier {
     _problem = null;
     _tooNew = null;
     _waiting = 0;
+    _forgetHistory();
     _retries.succeeded();
     notifyListeners();
   }
@@ -733,6 +1132,17 @@ class SettingsSyncService extends ChangeNotifier {
     state
       ..withKeys = withKeys
       ..keysAgain = withKeys;
+    await _save(state);
+    notifyListeners();
+  });
+
+  Future<void> setWithHistory(bool withHistory) => _oneByOne(() async {
+    final state = _state;
+    if (state == null || state.withHistory == withHistory) return;
+    state.withHistory = withHistory;
+    // Much may have come in meanwhile.
+    _historyTaken = _historyShared = null;
+    _historyFailure = _historyRetry = null;
     await _save(state);
     notifyListeners();
   });
@@ -751,6 +1161,7 @@ class SettingsSyncService extends ChangeNotifier {
     _problem = null;
     _waiting = 0;
     _tooLarge.clear();
+    _forgetHistory();
     notifyListeners();
   }
 
@@ -761,6 +1172,47 @@ class SettingsSyncService extends ChangeNotifier {
   });
 
   // ---- Taking over changes ----
+
+  /// Asks the hub for changes as the app starts, so that [applyWaiting] makes them right away. For no longer than
+  /// [wait], which the start takes longer: otherwise they come while the app runs, and wait for the next start. Never
+  /// throws.
+  Future<void> fetchAtStart({Duration wait = const Duration(seconds: 1)}) async {
+    try {
+      await load();
+      final state = _state, user = _storedUser();
+      if (state == null || user == null || state.joining || state.applying.isNotEmpty) return;
+      if (state.account != _accountOf(user) || FinampSettingsHelper.finampSettings.isOffline) return;
+      final fetched = await _fetchAtStart(state, user).timeout(wait, onTimeout: () => null);
+      if (fetched == null) return;
+      if (fetched.answer["revision"] == state.revision) {
+        // Nothing new, but this needn't be fetched again.
+        _history = SyncedHistory.fromJson(fetched.contents["history"] as Map<String, dynamic>?);
+        return;
+      }
+      if (await _takeIn(state, fetched.answer, fetched.contents)) await _save(state);
+    } catch (e) {
+      _logger.info("Couldn't ask for changes at the start (${e.runtimeType})");
+    }
+  }
+
+  /// Changes nothing, as it may only answer when it's no longer waited for.
+  Future<({Map<String, dynamic> answer, Map<String, dynamic> contents})?> _fetchAtStart(
+    _State state,
+    FinampUser user,
+  ) async {
+    try {
+      final hub = await _connectAtStart(user);
+      if (hub == null) return null;
+      final (:answer, :contents) = await _settingsOn(hub, state);
+      return contents == null ? null : (answer: answer, contents: contents);
+    } catch (e) {
+      _logger.info("Couldn't ask for changes at the start (${e.runtimeType})");
+      return null;
+    }
+  }
+
+  static String _accountOf(FinampUser? user) =>
+      sha256.convert(utf8.encode("${user?.serverId ?? ""}:${user?.id ?? ""}")).toString();
 
   /// Makes the changes that came from other devices. Called as the app starts, after any import, whose outcome is
   /// [restored], and before anything reads a setting. Never throws: the app must start whatever happens here.
@@ -776,10 +1228,7 @@ class SettingsSyncService extends ChangeNotifier {
       await load();
       final state = _state;
       if (state == null) return null;
-      final user = _storedUser();
-      if (state.account != sha256.convert(utf8.encode("${user?.serverId ?? ""}:${user?.id ?? ""}")).toString()) {
-        return null;
-      }
+      if (state.account != _accountOf(_storedUser())) return null;
       if (state.build > await _appBuild()) return null;
       if (state.applying.isNotEmpty) {
         // The last start ended while making changes, maybe because of them, so this one goes without. They were either
@@ -857,6 +1306,7 @@ class SettingsSyncService extends ChangeNotifier {
     final SettingsChanges changes = (preferences: {}, fields: {}, files: {});
     final keys = <String>{};
     final playlists = <String, Map<String, dynamic>?>{};
+    final lists = <String, Map<String, Object?>>{};
     for (final MapEntry(:key, :value) in wanted.entries) {
       final name = key.substring(2);
       switch (key.substring(0, 2)) {
@@ -885,8 +1335,22 @@ class SettingsSyncService extends ChangeNotifier {
           }
         case "l/":
           playlists[name] = value as Map<String, dynamic>?;
+        case "i/":
+          (lists[_listOf(key)] ??= {})[_itemOf(key)] = value;
       }
       keys.add(key);
+    }
+    for (final MapEntry(key: list, value: items) in lists.entries) {
+      final own = (await SharedPreferencesAsync().getAll(allowList: {list}))[list];
+      final all = {...?own is String ? SettingsLists.items(list, own) : null};
+      for (final MapEntry(key: item, :value) in items.entries) {
+        if (value == null) {
+          all.remove(item);
+        } else {
+          all[item] = _hasVolumes(list) ? _withVolumesOf(value, all[item])! : value;
+        }
+      }
+      changes.preferences[list] = SettingsLists.value(list, all);
     }
     if (playlists.isNotEmpty) {
       final all = await _smartPlaylistRules();
@@ -906,23 +1370,40 @@ class SettingsSyncService extends ChangeNotifier {
     return (changes: changes, keys: keys);
   }
 
-  static Future<SettingsSyncHub?> _connectToHub() async {
-    final hub = await ServerHubService.connect();
-    if (hub == null) return null;
-    return (String method, String path, {Object? body}) => hub.request(
-      method,
-      path,
-      body: body,
-      contentType: "application/octet-stream",
-      // Recordings can be several MB, over a slow connection.
-      timeout: body != null || path.length > "/api/vault".length
-          ? const Duration(minutes: 2)
-          : const Duration(seconds: 15),
-    );
-  }
+  static Future<SettingsSyncHub?> _connectToHub() async => _requests(await ServerHubService.connect());
+
+  static Future<SettingsSyncHub?> _connectToHubAtStart(FinampUser user) async =>
+      _requests(await ServerHubService.connectAtStart(user, _accountOf(user)));
+
+  static SettingsSyncHub? _requests(ServerHubService? hub) => hub == null
+      ? null
+      : (String method, String path, {Object? body}) => hub.request(
+          method,
+          path,
+          body: body,
+          contentType: "application/octet-stream",
+          // Recordings can be several MB, over a slow connection.
+          timeout: body != null || path.length > "/api/vault".length
+              ? const Duration(minutes: 2)
+              : const Duration(seconds: 15),
+        );
 
   static Future<int> _installedBuild() async => int.tryParse((await PackageInfo.fromPlatform()).buildNumber) ?? 0;
 }
+
+/// What to send, what it was put together from, and by month how many of the listens are another account's here.
+typedef _MoreHistory = ({
+  SyncedHistory history,
+  ({int listens, int skips, int heard}) shared,
+  Map<String, int>? elsewhere,
+});
+
+typedef _MoreListens = ({
+  List<Map<String, dynamic>> recent,
+  Map<String, HistoryMonth> months,
+  Map<String, Listens> changed,
+  Map<String, int> elsewhere,
+});
 
 typedef _FileName = ({String name, int size, int modified});
 
@@ -943,15 +1424,15 @@ class _State {
         ..joining = json["joining"] as bool
         ..resend = json["resend"] as bool
         ..keysAgain = json["keysAgain"] as bool
+        // Neither was there in version 1.6.111.
+        ..withHistory = json["withHistory"] as bool? ?? true
+        ..months = {...(json["months"] as Map<String, dynamic>? ?? const {}).cast<String, int>()}
         ..applying = {
           for (final MapEntry(:key, :value) in (json["applying"] as Map<String, dynamic>).entries)
             key: (hub: (value as List)[0] as String, here: value[1] as String),
         }
         ..lastSync = json["lastSync"] == null ? null : DateTime.fromMillisecondsSinceEpoch(json["lastSync"] as int)
-        ..settings = {
-          for (final MapEntry(:key, :value) in (json["settings"] as Map<String, dynamic>).entries)
-            key: SyncedSetting.fromJson(value as Map<String, dynamic>),
-        }
+        ..settings = SettingsSyncService._settingsFrom(json)
         ..agreed = {
           for (final MapEntry(:key, :value) in (json["agreed"] as Map<String, dynamic>).entries)
             key: (hub: (value as List)[0] as String, here: value[1] as String),
@@ -985,6 +1466,11 @@ class _State {
   /// Whether logins and keys are synced again since the last sync.
   bool keysAgain = false;
 
+  bool withHistory = true;
+
+  /// The files of months whose listens are all in the log here, and how many of them as another account's.
+  Map<String, int> months = {};
+
   /// The changes being made as the app starts: what the hub has, and what was here before. Only still there when that
   /// was cut short.
   Map<String, AgreedSetting> applying = {};
@@ -1012,6 +1498,8 @@ class _State {
     "joining": joining,
     "resend": resend,
     "keysAgain": keysAgain,
+    "withHistory": withHistory,
+    "months": months,
     "applying": {
       for (final MapEntry(:key, :value) in applying.entries) key: [value.hub, value.here],
     },

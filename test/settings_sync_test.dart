@@ -1,14 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:finamp/hive_registrar.g.dart';
 import 'package:finamp/models/finamp_models.dart';
-import 'package:finamp/models/jellyfin_models.dart';
-import 'package:finamp/models/locale_adapter.dart';
-import 'package:finamp/models/theme_mode_adapter.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/server_hub_service.dart';
 import 'package:finamp/services/settings_backup_service.dart';
@@ -19,188 +13,22 @@ import 'package:finamp/services/settings_vault.dart';
 import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce_flutter/adapters.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
-import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:shared_preferences_platform_interface/types.dart';
 
-const _password = "correct horse";
-final _account = sha256.convert(utf8.encode("server:me")).toString();
-final _jingles = "dj-jingles/${sha256.convert(utf8.encode(_account))}";
+import 'settings_sync_devices.dart';
+
+final _jingles = "dj-jingles/${sha256.convert(utf8.encode(syncAccount))}";
 final _jingle = "$_jingles/12345678-1234-1234-1234-123456789abc.wav";
-
-/// As analyzer/hub_vault.py does it.
-class _Hub {
-  String? id;
-  int revision = 0;
-  Uint8List? payload;
-  final files = <String, Uint8List>{};
-  final requests = <String>[];
-  bool down = false;
-  int largestFile = 1 << 30;
-
-  /// Runs once, just before the next save: another device being first.
-  Future<void> Function()? beforeSave;
-
-  /// How far its clock is ahead.
-  Duration clock = Duration.zero;
-  late DateTime Function() now;
-
-  int count(String request) => requests.where((made) => made == request).length;
-
-  Future<dynamic> request(String method, String path, {Object? body}) async {
-    if (down) throw const SocketException("No route to host");
-    final parts = path.split("/");
-    requests.add("$method ${parts.take(4).join("/")}");
-    switch ((method, parts.length)) {
-      case ("GET", 3):
-        return {"id": id, "revision": revision, "time": now().add(clock).millisecondsSinceEpoch / 1000};
-      case ("GET", 4):
-        if (payload == null) throw const ServerHubException("None", 404);
-        return {"id": id, "revision": revision, "payload": base64Encode(payload!)};
-      case ("GET", 5):
-        return {"files": files.keys.toList()};
-      case ("GET", 6):
-        if (!files.containsKey(parts[5])) throw const ServerHubException("Gone", 404);
-        return {"payload": base64Encode(files[parts[5]]!)};
-      case ("PUT", 6):
-        if ((body! as Uint8List).length > largestFile) throw const ServerHubException("Large", 413);
-        files[parts[5]] = body as Uint8List;
-        return {"saved": true};
-      case ("PUT", 3):
-        final before = beforeSave;
-        beforeSave = null;
-        await before?.call();
-        final json = body! as Map<String, Object?>;
-        if (json["base"] != revision) throw const ServerHubException("Changed", 409);
-        if ((json["files"]! as List).any((name) => !files.containsKey(name))) {
-          throw const ServerHubException("Missing", 409);
-        }
-        id = json["id"]! as String;
-        payload = base64Decode(json["payload"]! as String);
-        revision = max(revision + 1, now().add(clock).millisecondsSinceEpoch);
-        return {"id": id, "revision": revision};
-      case ("DELETE", 3):
-        id = payload = null;
-        revision = 0;
-        files.clear();
-        return {"deleted": true};
-    }
-    throw StateError("$method $path");
-  }
-}
-
-class _Device {
-  _Device(this.name, this.folder, this.hub);
-  final String name;
-  final Directory folder;
-  final _Hub hub;
-  final preferences = InMemorySharedPreferencesAsync.empty();
-  late FinampSettings settings = _settings(name);
-  int build = 320;
-  String account = _account;
-  FinampUser user = _user();
-  Map<String, Object?> alarm = {"enabled": false, "hour": 7, "minute": 0, "days": 0};
-  bool alarmFails = false;
-
-  late SettingsBackupService backup = SettingsBackupService(
-    supportDirectory: () async => folder,
-    readUser: () => user,
-    writeUser: (value) => user = value!,
-    readAlarm: () async => alarm,
-    writeAlarm: (value) async {
-      if (alarmFails) throw StateError("no alarm");
-      alarm = value;
-    },
-    appVersion: () async => (version: "1.6.$build", build: build),
-  );
-  late SettingsSyncService sync = _service();
-
-  SettingsSyncService _service() => SettingsSyncService(
-    backup: backup,
-    supportDirectory: () async => folder,
-    connect: () async => hub.request,
-    account: () => account,
-    storedUser: () => user,
-    appBuild: () async => build,
-    now: () => _time,
-  );
-
-  SharedPreferencesAsync get prefs => SharedPreferencesAsync();
-  File file(String path) => File("${folder.path}/$path");
-  void write(String path, String contents) => file(path)
-    ..createSync(recursive: true)
-    ..writeAsStringSync(contents);
-
-  /// This is the device in hand. The others keep what they had.
-  Future<void> use() async {
-    _inHand?.settings = FinampSettingsHelper.finampSettings;
-    _inHand = this;
-    SharedPreferencesAsyncPlatform.instance = preferences;
-    await Hive.box<FinampSettings>("FinampSettings").put("FinampSettings", settings);
-  }
-
-  /// The app starts again.
-  Future<({SettingsRestoreResult result, bool joining})?> restart() async {
-    sync = _service();
-    final restored = await backup.applyPrepared();
-    return sync.applyWaiting(restored: restored);
-  }
-
-  Future<void> change(void Function(FinampSettings settings) edit) async {
-    final settings = FinampSettingsHelper.finampSettings;
-    edit(settings);
-    await Hive.box<FinampSettings>("FinampSettings").put("FinampSettings", settings);
-  }
-}
-
-_Device? _inHand;
-DateTime _time = DateTime(2026, 12, 31, 12);
-void _later([Duration time = const Duration(minutes: 1)]) => _time = _time.add(time);
-
-FinampSettings _settings(String device) => FinampSettings(
-  downloadLocations: [],
-  downloadLocationsMap: {
-    "$device-internal": DownloadLocation(
-      name: "Internal Storage",
-      relativePath: null,
-      id: "$device-internal",
-      baseDirectory: DownloadLocationType.internalSupport,
-    ),
-  },
-  tabSortBy: {},
-  tabSortOrder: {},
-  homeScreenConfiguration: const FinampHomeScreenConfiguration(actions: [], sections: []),
-  gridImageSize: 130,
-  homeScreenImageSize: 90,
-  deviceId: "$device-device",
-);
-
-FinampUser _user() => FinampUser(
-  id: "me",
-  publicAddress: "https://music.example",
-  localAddress: "http://192.168.0.2:8096",
-  preferLocalNetwork: true,
-  isLocal: false,
-  accessToken: "token",
-  serverId: "server",
-  currentViewId: const BaseItemId("library"),
-  views: {const BaseItemId("library"): BaseItemDto(id: const BaseItemId("library"), name: "Music")},
-);
 
 void main() {
   late Directory root;
-  late _Hub hub;
-  late _Device phone, tablet;
+  late PretendHub hub;
+  late PretendDevice phone, tablet;
 
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
     root = await Directory.systemTemp.createTemp("settings-sync-test-");
-    Hive.init("${root.path}/hive");
-    Hive.registerAdapters();
-    Hive.registerAdapter(ThemeModeAdapter());
-    Hive.registerAdapter(LocaleAdapter());
-    await Hive.openBox<FinampSettings>("FinampSettings");
+    await openPretendStorage(root);
   });
   tearDownAll(() async {
     await Hive.close();
@@ -208,28 +36,28 @@ void main() {
   });
 
   setUp(() async {
-    _inHand = null;
-    _time = DateTime(2026, 12, 31, 12);
-    hub = _Hub()..now = () => _time;
-    phone = _Device("phone", await root.createTemp("phone-"), hub);
-    tablet = _Device("tablet", await root.createTemp("tablet-"), hub);
+    inHand = null;
+    syncTime = DateTime(2026, 12, 31, 12);
+    hub = PretendHub()..now = () => syncTime;
+    phone = PretendDevice("phone", await root.createTemp("phone-"), hub);
+    tablet = PretendDevice("tablet", await root.createTemp("tablet-"), hub);
     await phone.use();
   });
 
   /// Both devices share the phone's settings.
   Future<void> together({bool withKeys = true}) async {
-    await phone.sync.start(_password, withKeys: withKeys);
+    await phone.sync.start(syncPassword, withKeys: withKeys);
     await tablet.use();
-    await tablet.sync.join(_password, withKeys: withKeys);
+    await tablet.sync.join(syncPassword, withKeys: withKeys);
     expect(await tablet.restart(), (result: SettingsRestoreResult.imported, joining: true));
     await tablet.sync.sync(force: true);
     await phone.use();
     await phone.sync.sync(force: true);
-    _later();
+    syncLater();
   }
 
   /// What changed on [from] is on [to] once that has started again.
-  Future<void> bring(_Device from, _Device to) async {
+  Future<void> bring(PretendDevice from, PretendDevice to) async {
     await from.use();
     await from.sync.sync(force: true);
     await to.use();
@@ -251,8 +79,8 @@ void main() {
       );
       phone.write(_jingle, "jingle");
       phone.write("smart_playlists.json", '[{"id":"1","name":"Rock","lastSync":5}]');
-      phone.write("skips.json", "phone's");
-      await phone.sync.start(_password, withKeys: true);
+      phone.write("concerts.json", "phone's");
+      await phone.sync.start(syncPassword, withKeys: true);
       expect(phone.sync.enabled, isTrue);
 
       await tablet.use();
@@ -261,10 +89,10 @@ void main() {
       await tablet.prefs.setString("headphoneEqCorrection", "tablet's");
       await tablet.prefs.setString("aiApiKey_openai", "tablet-key");
       await tablet.change((settings) => settings.currentVolume = 0.9);
-      tablet.write("skips.json", "tablet's");
+      tablet.write("concerts.json", "tablet's");
       tablet.write("smart_playlists.json", '[{"id":"2","name":"Jazz"}]');
       expect(await tablet.sync.exists(), isTrue);
-      await tablet.sync.join(_password, withKeys: true);
+      await tablet.sync.join(syncPassword, withKeys: true);
       // Not before the app has started again.
       expect(await tablet.prefs.getInt("crossfadeSeconds"), 3);
       expect(tablet.sync.joining, isTrue);
@@ -281,7 +109,7 @@ void main() {
       expect((settings.currentVolume, settings.deviceId), (0.9, "tablet-device"));
       expect(settings.downloadLocationsMap.keys, ["tablet-internal"]);
       expect(tablet.file(_jingle).readAsStringSync(), "jingle");
-      expect(tablet.file("skips.json").readAsStringSync(), "tablet's");
+      expect(tablet.file("concerts.json").readAsStringSync(), "tablet's");
       expect(jsonDecode(tablet.file("smart_playlists.json").readAsStringSync()), [
         {"id": "2", "name": "Jazz"},
         {"id": "1", "name": "Rock"},
@@ -299,10 +127,10 @@ void main() {
 
     test("can be undone, which turns the sync off here and changes nothing elsewhere", () async {
       await phone.prefs.setInt("crossfadeSeconds", 7);
-      await phone.sync.start(_password, withKeys: true);
+      await phone.sync.start(syncPassword, withKeys: true);
       await tablet.use();
       await tablet.prefs.setInt("crossfadeSeconds", 3);
-      await tablet.sync.join(_password, withKeys: true);
+      await tablet.sync.join(syncPassword, withKeys: true);
       await tablet.restart();
       expect(await tablet.backup.canUndo(), isTrue);
       await tablet.backup.prepareUndo();
@@ -318,7 +146,7 @@ void main() {
     });
 
     test("with a wrong password changes nothing", () async {
-      await phone.sync.start(_password, withKeys: true);
+      await phone.sync.start(syncPassword, withKeys: true);
       await tablet.use();
       await expectLater(
         tablet.sync.join("wrong", withKeys: true),
@@ -329,10 +157,10 @@ void main() {
 
     test("that fails halfway puts everything back and can go through later", () async {
       await phone.prefs.setInt("crossfadeSeconds", 7);
-      await phone.sync.start(_password, withKeys: true);
+      await phone.sync.start(syncPassword, withKeys: true);
       await tablet.use();
       await tablet.prefs.setInt("crossfadeSeconds", 3);
-      await tablet.sync.join(_password, withKeys: true);
+      await tablet.sync.join(syncPassword, withKeys: true);
       tablet.alarmFails = true;
       expect((await tablet.restart())!.result, isNot(SettingsRestoreResult.imported));
       expect(await tablet.prefs.getInt("crossfadeSeconds"), 3);
@@ -364,7 +192,7 @@ void main() {
       expect(jsonDecode(tablet.file("smart_playlists.json").readAsStringSync()), isEmpty);
       expect(FinampSettingsHelper.finampSettings.showTabs, {ContentType.albums: true});
 
-      _later();
+      syncLater();
       await tablet.prefs.setInt("crossfadeSeconds", 4);
       await bring(tablet, phone);
       expect(await phone.prefs.getInt("crossfadeSeconds"), 4);
@@ -372,6 +200,8 @@ void main() {
       final revision = hub.revision;
       for (final device in [phone, tablet, phone]) {
         await device.use();
+        // The first after a start fetches the history.
+        await device.sync.sync(force: true);
         hub.requests.clear();
         await device.sync.sync(force: true);
         expect((device.sync.waiting, device.sync.problem), (0, null));
@@ -421,7 +251,7 @@ void main() {
         await phone.prefs.setInt("crossfadeSeconds", older);
         FinampSettingsHelper.finampSettings.isOffline = true;
         await phone.sync.sync();
-        _later();
+        syncLater();
         await tablet.use();
         await tablet.prefs.setInt("crossfadeSeconds", newest);
         if (!newestSentFirst) {
@@ -430,7 +260,7 @@ void main() {
         }
         final order = newestSentFirst ? [tablet, phone, tablet, phone] : [phone, tablet, phone, tablet];
         for (final device in order) {
-          _later();
+          syncLater();
           await device.use();
           FinampSettingsHelper.finampSettings.isOffline = false;
           await device.sync.sync(force: true);
@@ -451,7 +281,7 @@ void main() {
       await phone.sync.sync(force: true);
       await tablet.use();
       await tablet.sync.sync(force: true);
-      _later();
+      syncLater();
       await tablet.prefs.setInt("crossfadeSeconds", 2);
       await tablet.restart();
       expect(await tablet.prefs.getInt("crossfadeSeconds"), 2);
@@ -465,7 +295,7 @@ void main() {
       await phone.prefs.setInt("crossfadeSeconds", 9);
       hub.clock = const Duration(hours: 1);
       await phone.sync.sync(force: true);
-      _later();
+      syncLater();
       await tablet.use();
       await tablet.prefs.setInt("crossfadeSeconds", 2);
       await bring(tablet, phone);
@@ -494,10 +324,10 @@ void main() {
   test("keys left out are neither sent nor taken", () async {
     await phone.prefs.setString("aiApiKey_gemini", "phone-key");
     await phone.prefs.setString("scrobbleListenBrainzToken", "phone-token");
-    await phone.sync.start(_password, withKeys: true);
+    await phone.sync.start(syncPassword, withKeys: true);
     await tablet.use();
     await tablet.prefs.setString("aiApiKey_gemini", "tablet-key");
-    await tablet.sync.join(_password, withKeys: false);
+    await tablet.sync.join(syncPassword, withKeys: false);
     await tablet.restart();
     await tablet.sync.sync(force: true);
     expect(await tablet.prefs.getString("aiApiKey_gemini"), "tablet-key");
@@ -510,15 +340,15 @@ void main() {
   test("the hub can't read any of it", () async {
     await phone.prefs.setString("aiApiKey_gemini", "secret-key");
     phone.write(_jingle, "secret-jingle");
-    await phone.sync.start(_password, withKeys: true);
+    await phone.sync.start(syncPassword, withKeys: true);
     for (final stored in [hub.payload!, ...hub.files.values]) {
       final text = latin1.decode(stored);
-      for (final secret in ["secret", "aiApiKey", "dj-jingles", _password]) {
+      for (final secret in ["secret", "aiApiKey", "dj-jingles", syncPassword]) {
         expect(text, isNot(contains(secret)));
       }
     }
     // Nor see from its name that it's a file it knows.
-    final other = await SettingsVault.create(_password);
+    final other = await SettingsVault.create(syncPassword);
     expect(hub.files.keys.single, isNot(other.fileName(utf8.encode("secret-jingle"))));
   });
 
@@ -573,7 +403,7 @@ void main() {
   test("another account on the device isn't synced", () async {
     await together();
     phone.account = "other";
-    phone.user = _user()..id = "other";
+    phone.user = pretendUser()..id = "other";
     await phone.prefs.setInt("crossfadeSeconds", 9);
     hub.requests.clear();
     await phone.sync.sync(force: true);
@@ -636,7 +466,7 @@ void main() {
     (json["settings"] as Map).remove("s/148");
     state.writeAsStringSync(jsonEncode(json));
     await tablet.restart();
-    _later();
+    syncLater();
     await tablet.sync.sync(force: true);
     await tablet.restart();
     expect(FinampSettingsHelper.finampSettings.amoledTheme, chosen);
@@ -683,22 +513,23 @@ void main() {
 
   test("another account's settings on the same device stay out of it", () async {
     final other = "b" * 64;
-    await phone.prefs.setString("listeningChoices.$_account", "mine");
-    await phone.prefs.setString("listeningChoices.$other", "theirs");
+    String listOf(String whose) => '{"everywhere":true,"rests":[],"transitions":{"$whose":"gapless"}}';
+    await phone.prefs.setString("listeningChoices.$syncAccount", listOf("mine"));
+    await phone.prefs.setString("listeningChoices.$other", listOf("theirs"));
     phone.write("dj-jingles/$other/12345678-1234-1234-1234-123456789abc.wav", "theirs");
-    await phone.sync.start(_password, withKeys: true);
+    await phone.sync.start(syncPassword, withKeys: true);
     expect(hub.files, isEmpty);
     await tablet.use();
-    await tablet.prefs.setString("listeningChoices.${"c" * 64}", "someone's");
-    await tablet.sync.join(_password, withKeys: true);
+    await tablet.prefs.setString("listeningChoices.${"c" * 64}", listOf("someone's"));
+    await tablet.sync.join(syncPassword, withKeys: true);
     await tablet.restart();
-    expect(await tablet.prefs.getString("listeningChoices.$_account"), "mine");
+    expect(await tablet.prefs.getString("listeningChoices.$syncAccount"), listOf("mine"));
     expect(await tablet.prefs.getString("listeningChoices.$other"), null);
-    expect(await tablet.prefs.getString("listeningChoices.${"c" * 64}"), "someone's");
+    expect(await tablet.prefs.getString("listeningChoices.${"c" * 64}"), listOf("someone's"));
   });
 
   test("DJ voices sync, how loud the DJ is doesn't", () async {
-    final stations = "djVoiceStations.$_account";
+    final stations = "djVoiceStations.$syncAccount";
     await tablet.use();
     await tablet.prefs.setString(stations, '{"rock":{"every":1,"volume":0.2}}');
     await phone.use();
@@ -728,7 +559,7 @@ void main() {
     await phone.prefs.remove("scrobbleLastFmSession");
     await bring(phone, tablet);
     expect(await tablet.prefs.getString("aiApiKey_gemini"), "old");
-    _later();
+    syncLater();
     await tablet.sync.setWithKeys(true);
     await tablet.sync.sync(force: true);
     await tablet.restart();
@@ -749,7 +580,7 @@ void main() {
     await phone.use();
     await phone.prefs.setString("aiApiKey_gemini", "new");
     await phone.sync.sync(force: true);
-    _later();
+    syncLater();
     await tablet.use();
     await tablet.sync.setWithKeys(true);
     await tablet.sync.sync(force: true);
@@ -769,9 +600,9 @@ void main() {
   });
 
   test("a setting the hub doesn't know yet ends up the same after joining", () async {
-    await phone.sync.start(_password, withKeys: true);
+    await phone.sync.start(syncPassword, withKeys: true);
     // As if from before an update of the app added it.
-    final vault = await SettingsVault.unlock(hub.payload!, _password);
+    final vault = await SettingsVault.unlock(hub.payload!, syncPassword);
     final contents = (await vault.open(hub.payload!))! as Map<String, dynamic>;
     (contents["settings"] as Map).remove("s/148");
     hub.payload = await vault.seal(contents);
@@ -783,7 +614,7 @@ void main() {
     await phone.restart();
     await tablet.use();
     await tablet.change((settings) => settings.amoledTheme = true);
-    await tablet.sync.join(_password, withKeys: true);
+    await tablet.sync.join(syncPassword, withKeys: true);
     await tablet.restart();
     await bring(tablet, phone);
     expect(FinampSettingsHelper.finampSettings.amoledTheme, isTrue);
@@ -828,14 +659,14 @@ void main() {
     await phone.prefs.setInt("crossfadeSeconds", 5);
     await phone.sync.sync(force: true);
     final (id, revision, payload) = (hub.id, hub.revision, hub.payload);
-    _later();
+    syncLater();
     await phone.prefs.setInt("crossfadeSeconds", 9);
     await bring(phone, tablet);
     hub
       ..id = id
       ..revision = revision
       ..payload = payload;
-    _later();
+    syncLater();
     await phone.use();
     await phone.prefs.setBool("genreFitEnabled", true);
     for (final device in [phone, tablet, phone]) {
@@ -850,7 +681,7 @@ void main() {
   test("a hub restored from an old backup also gets recordings that weren't taken over yet", () async {
     await together();
     final (id, revision, payload) = (hub.id, hub.revision, hub.payload);
-    _later();
+    syncLater();
     phone.write(_jingle, "jingle");
     await phone.sync.sync(force: true);
     await tablet.use();
@@ -877,7 +708,7 @@ void main() {
     for (var i = 10; i < 25; i++) {
       phone.write("$_jingles/$i${"345678-1234-1234-1234-123456789abc"}.wav", "$i" * 100);
     }
-    await phone.sync.start(_password, withKeys: true);
+    await phone.sync.start(syncPassword, withKeys: true);
     expect((phone.sync.enabled, phone.sync.leftOut), (true, 15));
   });
 
@@ -885,7 +716,7 @@ void main() {
     for (var i = 100; i < 400; i++) {
       phone.write("$_jingles/${i}45678-1234-1234-1234-123456789abc.wav", "$i");
     }
-    await phone.sync.start(_password, withKeys: true);
+    await phone.sync.start(syncPassword, withKeys: true);
     expect((phone.sync.leftOut, hub.files.length), (0, 300));
     phone.file("$_jingles/10045678-1234-1234-1234-123456789abc.wav").deleteSync();
     phone.write("$_jingles/40045678-1234-1234-1234-123456789abc.wav", "new");
@@ -920,7 +751,11 @@ void main() {
           const SharedPreferencesOptions(),
         );
         for (final MapEntry(:key, :value) in before.entries) {
-          value is bool ? await tablet.prefs.setBool(key, value) : await tablet.prefs.setInt(key, value! as int);
+          await switch (value) {
+            final bool value => tablet.prefs.setBool(key, value),
+            final String value => tablet.prefs.setString(key, value),
+            _ => tablet.prefs.setInt(key, value! as int),
+          };
         }
       }
       expect(await tablet.restart(), null);
@@ -938,10 +773,10 @@ void main() {
       await changeArrives();
       await endedWhileApplying(made: true);
       await phone.use();
-      _later();
+      syncLater();
       await phone.prefs.setInt("crossfadeSeconds", 4);
       await phone.sync.sync(force: true);
-      _later();
+      syncLater();
       await tablet.use();
       await tablet.sync.sync(force: true);
       await tablet.restart();
@@ -960,16 +795,16 @@ void main() {
       group("of joining${onlyRemoved ? ", which only removed something" : ""}", () {
         setUp(() async {
           if (!onlyRemoved) await phone.prefs.setInt("crossfadeSeconds", 7);
-          await phone.sync.start(_password, withKeys: true);
+          await phone.sync.start(syncPassword, withKeys: true);
           await tablet.use();
           await tablet.prefs.setInt("crossfadeSeconds", 3);
-          await tablet.sync.join(_password, withKeys: true);
+          await tablet.sync.join(syncPassword, withKeys: true);
         });
 
         test("after they were made: it has joined, and can still be undone", () async {
           await endedWhileApplying(made: true);
           expect(tablet.sync.joining, isFalse);
-          _later();
+          syncLater();
           await tablet.prefs.setInt("crossfadeSeconds", 5);
           await tablet.restart();
           expect(await tablet.prefs.getInt("crossfadeSeconds"), 5);
@@ -1023,7 +858,7 @@ void main() {
       await phone.use();
       await phone.prefs.setInt("crossfadeSeconds", seconds);
       await phone.sync.sync(force: true);
-      _later();
+      syncLater();
       await tablet.use();
       await tablet.sync.sync(force: true);
     }
@@ -1031,7 +866,7 @@ void main() {
   });
 
   test("only names the app writes itself are taken as files", () {
-    bool synced(String key) => SettingsSyncService.isSynced(key, withKeys: true, account: _account);
+    bool synced(String key) => SettingsSyncService.isSynced(key, withKeys: true, account: syncAccount);
     expect(synced("f/$_jingle"), isTrue);
     for (final key in ["f/dj-jingles/../../x.wav", "f/../x", "f/skips.json", "f/listening_log.jsonl", "x/y", "s/no"]) {
       expect(synced(key), isFalse, reason: key);

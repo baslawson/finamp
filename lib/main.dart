@@ -221,6 +221,7 @@ Future<void> main(List<String> args, {bool integrationTesting = false, bool logi
     final restored = await SettingsBackupService.instance.applyPrepared();
     if (restored != null) showRestoreResult(restored);
     // Changes from the user's other devices, taken over at the same point for the same reason.
+    await SettingsSyncService.instance.fetchAtStart();
     final synced = await SettingsSyncService.instance.applyWaiting(restored: restored);
     if (synced != null) showSettingsSyncResult(synced);
     SettingsSyncService.instance.onWaiting = showSettingsSyncWaiting;

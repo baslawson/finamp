@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:finamp/services/analyzer_service.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
+import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/services/radio_preferences.dart';
 import 'package:flutter/foundation.dart';
 import 'package:get_it/get_it.dart';
@@ -19,8 +20,12 @@ class ServerHubException implements Exception {
 
 /// Captures the account for an operation. An account switch cancels its result.
 class ServerHubService {
-  ServerHubService._(this.url, this._analyzerToken, this._userToken, this.scope);
+  ServerHubService._(this.url, this._analyzerToken, this._userToken, this.scope, {bool atStart = false})
+    : _atStart = atStart;
   final String url, _analyzerToken, _userToken, scope;
+
+  /// Before any account is in use.
+  final bool _atStart;
 
   /// One client for every request, so a sync's few requests share a connection instead of each opening its own.
   @visibleForTesting
@@ -45,8 +50,17 @@ class ServerHubService {
     return ServerHubService._(settings.url!, settings.token ?? '', user.accessToken, scope);
   }
 
+  /// For the [user] whose turn it will be, before that's set up as the app starts.
+  static Future<ServerHubService?> connectAtStart(FinampUser user, String scope) async {
+    final settings = await AnalyzerService.getSettings();
+    if (settings.url == null) return null;
+    return ServerHubService._(settings.url!, settings.token ?? '', user.accessToken, scope, atStart: true);
+  }
+
   void checkAccount() {
-    if (scope != RadioPreferencesStore.scope) throw const ServerHubException('The active account changed.');
+    if (!_atStart && scope != RadioPreferencesStore.scope) {
+      throw const ServerHubException('The active account changed.');
+    }
   }
 
   static const _late = 'The server hub did not answer in time.';

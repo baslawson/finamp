@@ -3,12 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:collection/collection.dart';
 import 'package:finamp/services/artist_spacing.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/services/scrobble_service.dart';
 import 'package:finamp/services/listening_preferences.dart';
+import 'package:finamp/services/radio_preferences.dart';
+import 'package:finamp/services/safe_file.dart';
 import 'package:finamp/services/skip_service.dart';
 import 'package:finamp/services/stats_widget_service.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:logging/logging.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -25,6 +29,7 @@ class ListenEntry {
     this.album,
     this.genres = const [],
     this.excludedFromLearning = false,
+    this.account,
   });
 
   final DateTime time;
@@ -38,6 +43,9 @@ class ListenEntry {
   final List<String> genres;
   final bool excludedFromLearning;
 
+  /// Short for the server and account it was with. Unknown for listens from before that was kept.
+  final String? account;
+
   factory ListenEntry.fromJson(Map<String, dynamic> json) => ListenEntry(
     time: DateTime.fromMillisecondsSinceEpoch(json["t"] as int),
     listened: Duration(milliseconds: json["ms"] as int),
@@ -49,6 +57,7 @@ class ListenEntry {
     album: json["al"] as String?,
     genres: (json["g"] as List?)?.cast<String>() ?? const [],
     excludedFromLearning: json['excludeLearning'] == true,
+    account: json["u"] as String?,
   );
 
   Map<String, dynamic> toJson() => {
@@ -62,6 +71,7 @@ class ListenEntry {
     if (album != null) "al": album,
     if (genres.isNotEmpty) "g": genres,
     if (excludedFromLearning) 'excludeLearning': true,
+    if (account != null) "u": account,
   };
 }
 
@@ -113,18 +123,93 @@ class ListeningLogService {
       album: base.album,
       genres: base.genres ?? const [],
       excludedFromLearning: excluded,
+      account: shortFor(account()),
     );
     ScrobbleService.onListen(entry, total);
     _pending = _pending.then((_) async {
       try {
         final file = await _file, line = "${jsonEncode(entry.toJson())}\n";
         await file.writeAsString(line, mode: FileMode.append, flush: true);
+        changes++;
         await _appendLoaded(file, entry, utf8.encode(line).length);
         StatsWidgetService.scheduleRefresh();
       } catch (e) {
         _logger.warning("Failed to log listen of '${entry.track}'", e);
       }
     });
+  }
+
+  /// Goes up when a listen is added here or with [combine].
+  static int changes = 0;
+
+  /// Tells listens apart: the same one can come from another device and from a backup.
+  static String keyOf(Map<String, dynamic> listen) => "${listen["t"]}:${listen["id"]}";
+
+  /// The server and account in use. The log is the whole device's, but listens only go to the same account's others.
+  @visibleForTesting
+  static String Function() account = () => RadioPreferencesStore.scope;
+  static String shortFor(String account) => account.substring(0, 8);
+
+  /// The listens with [account], as they're exchanged with the user's other devices. Those from before accounts were
+  /// told apart count as the first one's that syncs, which [combine] settles.
+  static Future<({List<Map<String, dynamic>> listens, bool unsettled})> ofAccount(String account) async {
+    final short = shortFor(account), listens = <Map<String, dynamic>>[];
+    var unsettled = false;
+    for (final entry in await load()) {
+      if (entry.account != null && entry.account != short) continue;
+      unsettled |= entry.account == null;
+      listens.add(entry.toJson()..remove("u"));
+    }
+    return (listens: listens, unsettled: unsettled);
+  }
+
+  /// Adds the listens in [others], from the other devices of [account], that aren't in the log yet.
+  static Future<void> combine(List<Map<String, dynamic>> others, {required String account}) {
+    final short = shortFor(account);
+    final done = _pending.then((_) async {
+      final file = await _file;
+      if (!await Isolate.run(() => _combine(file, others, short))) return;
+      changes++;
+      StatsWidgetService.scheduleRefresh();
+    });
+    _pending = done.catchError((Object _) {});
+    return done;
+  }
+
+  static Future<bool> _combine(File file, List<Map<String, dynamic>> others, String account) async {
+    var changed = false;
+    final listens = <String, ({int time, String line})>{};
+    if (await file.exists()) {
+      for (final line in const LineSplitter().convert(utf8.decode(await file.readAsBytes(), allowMalformed: true))) {
+        try {
+          final listen = jsonDecode(line) as Map<String, dynamic>;
+          listens.putIfAbsent(keyOf(listen), () {
+            if (listen["u"] != null) return (time: listen["t"] as int, line: line);
+            changed = true;
+            return (time: listen["t"] as int, line: jsonEncode({...listen, "u": account}));
+          });
+        } catch (_) {
+          // Cut short by the app being killed mid-write.
+        }
+      }
+    }
+    for (final listen in others) {
+      try {
+        // Only what can be read back.
+        ListenEntry.fromJson(listen);
+      } catch (_) {
+        continue;
+      }
+      listens.putIfAbsent(keyOf(listen), () {
+        changed = true;
+        return (time: listen["t"] as int, line: jsonEncode({...listen, "u": account}));
+      });
+    }
+    if (!changed) return false;
+    final lines = listens.values.toList();
+    mergeSort(lines, compare: (a, b) => a.time.compareTo(b.time));
+    await SafeFile.write(file, [for (final listen in lines) "${listen.line}\n"].join());
+    return true;
   }
 
   /// The log as last read, with the file's path, size and time then: several features read the whole log, and
@@ -145,7 +230,8 @@ class ListeningLogService {
       // A year of listens is tens of thousands of lines, so parse them off the UI thread.
       final entries = await Isolate.run(() {
         final entries = <ListenEntry>[];
-        for (final line in file.readAsLinesSync()) {
+        // One cut short can end within a letter.
+        for (final line in const LineSplitter().convert(utf8.decode(file.readAsBytesSync(), allowMalformed: true))) {
           if (line.trim().isEmpty) continue;
           try {
             entries.add(ListenEntry.fromJson(jsonDecode(line) as Map<String, dynamic>));

@@ -36,15 +36,31 @@ class _Sync extends ChangeNotifier implements SettingsSyncService {
   @override
   Future<bool> exists() async => onHub;
   @override
-  Future<void> sync({bool force = false}) => force ? _do("sync") : Future.value();
+  Future<void> sync({bool force = false, bool leaving = false}) => force ? _do("sync") : Future.value();
   @override
-  Future<void> start(String password, {required bool withKeys}) => _do("start $password $withKeys", on: true);
+  Future<void> start(String password, {required bool withKeys, bool withHistory = true}) {
+    this.withHistory = withHistory;
+    return _do("start $password $withKeys", on: true);
+  }
+
   @override
-  Future<void> join(String password, {required bool withKeys}) => _do("join $password $withKeys", on: true);
+  Future<void> join(String password, {required bool withKeys, bool withHistory = true}) {
+    this.withHistory = withHistory;
+    return _do("join $password $withKeys", on: true);
+  }
+
   @override
   Future<void> setWithKeys(bool withKeys) {
     this.withKeys = withKeys;
     return _do("keys $withKeys");
+  }
+
+  @override
+  bool withHistory = true;
+  @override
+  Future<void> setWithHistory(bool withHistory) {
+    this.withHistory = withHistory;
+    return _do("history $withHistory");
   }
 
   @override
@@ -99,9 +115,23 @@ void main() {
     await tap(tester, "Continue");
   }
 
+  testWidgets("listening history has its own switch, before and after turning the sync on", (tester) async {
+    await open(tester);
+    await tester.tap(find.byType(Switch).last);
+    await tester.pumpAndSettle();
+    await tap(tester, "Turn on");
+    await password(tester, "long enough", choose: true);
+    expect(sync.withHistory, isFalse);
+    expect(tester.widget<Switch>(find.byType(Switch).last).value, isFalse);
+    await tester.tap(find.byType(Switch).last);
+    await tester.pumpAndSettle();
+    expect(sync.did.last, "history true");
+    expect(tester.widget<Switch>(find.byType(Switch).last).value, isTrue);
+  });
+
   testWidgets("the first device chooses a password", (tester) async {
     await open(tester);
-    await tester.tap(find.byType(Switch));
+    await tester.tap(find.byType(Switch).first);
     await tester.pumpAndSettle();
     await tap(tester, "Turn on");
     expect(find.text("Choose a sync password"), findsOneWidget);
