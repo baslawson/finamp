@@ -198,6 +198,18 @@ class _Player extends Fake implements MusicPlayerBackgroundTask {
   }
 
   @override
+  Future<void> removeFinampQueueItemRange(int start, int end) async {
+    sources.removeRange(start, end);
+    order.removeRange(start, end);
+    if (index >= start && index < end) throw StateError('the song playing was removed');
+    if (index >= end) index -= end - start;
+    betweenRemovals?.call();
+    betweenRemovals = null;
+  }
+
+  void Function()? betweenRemovals;
+
+  @override
   bool get heldForNews => false;
   @override
   final pauseRequests = StreamController<PauseBy>.broadcast();
@@ -396,6 +408,117 @@ void main() {
     preferences.ordering!.complete();
     preferences.ordering = null;
   }
+
+  group("the radio's songs leave the queue, and only those,", () {
+    /// The songs of [names] in the player: those starting with "r" are the radio's.
+    Future<void> put(QueueService queue, _Player player, List<String> names, {List<int>? shuffled}) async {
+      player.sources
+        ..clear()
+        ..addAll([
+          for (final name in names)
+            AudioSource.uri(
+              Uri.parse('file:///unused/$name'),
+              tag: FinampQueueItem(
+                item: MediaItem(
+                  id: name,
+                  title: name,
+                  extras: {
+                    'itemJson': {'Id': name, 'Name': name, 'Type': 'Audio'},
+                  },
+                ),
+                source: name.startsWith('r')
+                    ? const QueueItemSource.rawId(
+                        type: QueueItemSourceType.radio,
+                        name: QueueItemSourceName(type: QueueItemSourceNameType.radio),
+                        id: 'radio',
+                      )
+                    : QueueService.savedQueueSource,
+              ),
+            ),
+        ]);
+      (player.order as NextUpShuffleOrder).indices = List.generate(names.length, (i) => i);
+      if (shuffled != null) {
+        player.index = shuffled.first;
+        player.plainOrders.add(shuffled);
+        await queue.setPlaybackOrder(FinampPlaybackOrder.shuffled);
+      }
+      await queue.clearNextUp(); // reads the queue from the player again
+    }
+
+    test('with songs of the listener between them', () async {
+      await exercise((queue, player) async {
+        await put(queue, player, ['now', 'r1', 'r2', 'mine', 'r3', 'r4', 'mine2', 'r5']);
+        await queue.clearRadioTracks();
+        expect(player.playing, ['now', 'mine', 'mine2']);
+        expect(queue.getQueue().queue.map((song) => song.baseItem.id.raw), ['mine', 'mine2']);
+      });
+    });
+
+    test('when there is one', () async {
+      await exercise((queue, player) async {
+        await put(queue, player, ['now', 'mine', 'r1']);
+        await queue.clearRadioTracks();
+        expect(player.playing, ['now', 'mine']);
+      });
+    });
+
+    test('when shuffled', () async {
+      await exercise((queue, player) async {
+        await put(queue, player, ['r1', 'mine', 'r2', 'now', 'r3', 'mine2'], shuffled: [3, 4, 1, 0, 5, 2]);
+        expect(player.playing, ['now', 'r3', 'mine', 'r1', 'mine2', 'r2']);
+        await queue.clearRadioTracks();
+        expect(player.playing, ['now', 'mine', 'mine2']);
+      });
+    });
+
+    test('also when the next song starts meanwhile', () async {
+      await exercise((queue, player) async {
+        await put(queue, player, ['now', 'r1', 'mine', 'r2']);
+        player.betweenRemovals = () => player.index = 1;
+        await queue.clearRadioTracks();
+        expect(player.playing, ['now', 'r1', 'mine']);
+      });
+    });
+
+    test('also when the song that starts meanwhile is between them', () async {
+      await exercise((queue, player) async {
+        await put(queue, player, ['now', 'r1', 'r2', 'r3', 'mine', 'r4']);
+        player.betweenRemovals = () => player.index = 2;
+        await queue.clearRadioTracks();
+        expect(player.playing, ['now', 'r2', 'mine']);
+      });
+    });
+
+    test('also when the listener adds one meanwhile', () async {
+      await exercise((queue, player) async {
+        await put(queue, player, ['now', 'r1', 'mine', 'r2']);
+        final added = player.sources[2];
+        player.betweenRemovals = () {
+          player.sources.insert(
+            1,
+            AudioSource.uri(
+              Uri.parse('file:///unused/added'),
+              tag: FinampQueueItem(
+                item: (added.tag as FinampQueueItem).item.copyWith(id: 'added'),
+                source: QueueService.savedQueueSource,
+              ),
+            ),
+          );
+          (player.order as NextUpShuffleOrder).indices = List.generate(player.sources.length, (i) => i);
+        };
+        await queue.clearRadioTracks();
+        expect(player.sources.map((song) => (song.tag as FinampQueueItem).item.id), ['now', 'added', 'mine']);
+      });
+    });
+
+    test('or everything queued, for another station', () async {
+      await exercise((queue, player) async {
+        await put(queue, player, ['a', 'b', 'now', 'c', 'd'], shuffled: [2, 4, 0, 3, 1]);
+        await queue.clearRadioTracks(allQueued: true);
+        expect(player.playing, ['now']);
+      });
+    });
+  });
 
   test('choosing linear playback while harmonic shuffle is pending leaves it linear', () async {
     await exercise((queue, player) async {

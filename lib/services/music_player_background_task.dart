@@ -561,8 +561,30 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     });
 
     // But sleepTimer doesn't want to listen on queue changes
+    String? timedEntry;
     mediaItem.distinct().listen((currentTrack) {
+      final queue = GetIt.instance.isRegistered<QueueService>() ? GetIt.instance<QueueService>() : null;
+      final before = timedEntry;
+      final entry = timedEntry = queue?.getCurrentTrack()?.id;
+      // The same song going on in a queue that was reloaded hasn't ended.
+      if (entry != null && queue!.isReloadOf(before, entry)) return;
       sleepTimer?.onTrackCompleted(trackEndedNormally: false, track: currentTrack);
+    });
+    // Nor does it hear of a song that's repeated.
+    _player.positionDiscontinuityStream.listen((jump) {
+      if (jump.reason != PositionDiscontinuityReason.autoAdvance) return;
+      // Loading it again (for karaoke, or after an error or a lost connection) isn't its end.
+      const loading = {ProcessingState.idle, ProcessingState.loading};
+      if (_karaokeSwitching ||
+          loading.contains(jump.previousEvent.processingState) ||
+          loading.contains(jump.event.processingState)) {
+        return;
+      }
+      final playing = jump.event.currentIndex;
+      if (playing == null || playing != jump.previousEvent.currentIndex) return;
+      final item = _player.sequence.elementAtOrNull(playing)?.tag as FinampQueueItem?;
+      if (item == null || item.item.id != mediaItem.valueOrNull?.id) return;
+      sleepTimer?.onTrackCompleted(trackEndedNormally: true, track: item.item);
     });
 
     _player.errorStream.listen((error) {
@@ -962,6 +984,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       return;
     }
     playRequests.add(null);
+    _fallingAsleep = false;
     if (_connection.parked) {
       unawaited(_continueParked());
     } else {
@@ -970,6 +993,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     if (!disableFade && FinampSettingsHelper.finampSettings.audioFadeInDuration > Duration.zero) {
       return fadeInAndPlay();
     } else {
+      _endFade();
       await _volume.setFadeVolume(1.0);
       return _player.play();
     }
@@ -1035,8 +1059,19 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     if (!disableFade && FinampSettingsHelper.finampSettings.audioFadeOutDuration > Duration.zero) {
       return fadeOutAndPause();
     } else {
+      _endFade();
       return _player.pause();
     }
+  }
+
+  /// The latest fade: one before it, or one that was ended, does nothing any more.
+  int _fade = 0;
+
+  /// Playing or pausing at once overtakes a fade still going on, which would pause or hold up the music later.
+  void _endFade() {
+    _fade++;
+    if (fadeState.value.fadeDirection == FadeDirection.none) return;
+    fadeState.add(fadeState.value.copyWith(fadeVolume: 1.0, fadeDirection: FadeDirection.none));
   }
 
   int getFadeSteps(Duration fadeDuration) {
@@ -1054,6 +1089,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
   }
 
   Future<void> _fadeAudio(FadeDirection direction) async {
+    final fade = ++_fade;
     fadeState.add(
       FadeState(
         fadeVolume: direction == FadeDirection.fadeIn ? 0.0 : 1.0,
@@ -1067,39 +1103,42 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     Future<void>? fut;
     if (direction == FadeDirection.fadeIn) {
       await _volume.setFadeVolume(0.0);
+      if (fade != _fade) return;
       fut = _player.play();
     }
 
     bool cancelled = false;
-    await Stream.periodic(
-      _audioFadeStepDuration,
-      (_) => fadeState.value,
-    ).takeWhile((fade) => fade.fadeDirection != FadeDirection.none && !cancelled).forEach((state) async {
-      switch (state.fadeDirection) {
-        case FadeDirection.fadeIn:
-          var newVolume = state.fadeVolume + state.volumeFadeInStepSize;
-          await _volume.setFadeVolume(newVolume);
-          fadeState.add(state.copyWith(fadeVolume: newVolume));
-          if (newVolume >= 1.0) {
-            fadeState.add(state.copyWith(fadeDirection: FadeDirection.none));
-            cancelled = true;
-          }
-          break;
-        case FadeDirection.fadeOut:
-          var newVolume = state.fadeVolume - state.volumeFadeOutStepSize;
-          await _volume.setFadeVolume(newVolume);
-          fadeState.add(state.copyWith(fadeVolume: newVolume));
-          if (newVolume <= 0.0) {
-            fadeState.add(state.copyWith(fadeDirection: FadeDirection.none));
-            cancelled = true;
+    await Stream.periodic(_audioFadeStepDuration, (_) => fadeState.value)
+        .takeWhile((state) => fade == _fade && state.fadeDirection != FadeDirection.none && !cancelled)
+        .forEach((state) async {
+          switch (state.fadeDirection) {
+            case FadeDirection.fadeIn:
+              var newVolume = state.fadeVolume + state.volumeFadeInStepSize;
+              await _volume.setFadeVolume(newVolume);
+              if (fade != _fade || fadeState.value.fadeDirection != state.fadeDirection) return;
+              fadeState.add(state.copyWith(fadeVolume: newVolume));
+              if (newVolume >= 1.0) {
+                fadeState.add(state.copyWith(fadeDirection: FadeDirection.none));
+                cancelled = true;
+              }
+              break;
+            case FadeDirection.fadeOut:
+              var newVolume = state.fadeVolume - state.volumeFadeOutStepSize;
+              await _volume.setFadeVolume(newVolume);
+              // Turned around or ended meanwhile.
+              if (fade != _fade || fadeState.value.fadeDirection != state.fadeDirection) return;
+              fadeState.add(state.copyWith(fadeVolume: newVolume));
+              if (newVolume <= 0.0) {
+                fadeState.add(state.copyWith(fadeDirection: FadeDirection.none));
+                cancelled = true;
 
-            fut = _player.pause();
+                fut = _player.pause();
+              }
+              break;
+            default:
+              break;
           }
-          break;
-        default:
-          break;
-      }
-    });
+        });
 
     return fut;
   }
@@ -1968,12 +2007,19 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     }
   }
 
+  /// The sleep timer has ended: until the music plays again.
+  bool _fallingAsleep = false;
+
+  /// Whether the sleep timer ends with the current song.
+  bool get stopsAfterCurrent => _fallingAsleep && !paused || sleepTimer?.remainingTracks == 1;
+
   /// Handles a sleep timer triggering, pausing play and clearing the timer
   void completeSleepTimer() async {
     _audioServiceBackgroundTaskLogger.info("Sleep timer completed, pausing playback");
     _stopSleepFade(resetVolume: false);
     _timer.value?.cancel();
     _timer.value = null;
+    _fallingAsleep = true; // it can still be fading out for a while
     await pause(cause: 'the sleep timer');
     // The sleep fade has brought the volume down to zero, restore it for the next time playback starts.
     await _volume.setSleepFadeVolume(1.0);

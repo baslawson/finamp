@@ -5,15 +5,15 @@ Working notes for this fork. This repository is public: no server addresses, acc
 ## Where things are
 
 - Branch `library-search`, pushed to the `fork` remote (`baslawson/finamp`). `origin` is upstream `jmshrv/finamp`.
-- Latest release: **1.6.111** (`477042ee`), built from `cab1882f`: the same settings on every device. Before it, 1.6.110 (`74fe5f5b`): failed taps say so, smart playlists stay whole.
+- Latest release: **1.6.113**: fixes for the radio, sleep timer, downloads and sorting. Before it, 1.6.112 (`4636a3a9`): listening history of all devices together.
 - Release steps:
   1. Commit the change. Its message body becomes the release notes, so write it for users.
   2. Commit the `pubspec.yaml` version bump as `Release X.Y.Z`, directly after it.
   3. Tag `vX.Y.Z` and push the branch and the tag. `release-plus.yml` tests, builds the signed APKs and publishes.
-- **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.112). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
+- **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.113). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,040 tests on 2026-12-31). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,067 tests on 2026-12-31). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -38,6 +38,22 @@ Not done yet:
 - Tugtainer's settings haven't been checked. They're in its main instance, which needs a login. Since 7 November its agent has only listed containers and inspected images, never updated one. With Jellyfin pinned, this only matters for the other containers.
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
+
+## 1.6.113: radio, sleep timer, downloads and sorting (2026-12-31)
+
+Fixes only, no analyzer update needed.
+
+1. **Radio** (`queue_service.dart`, `_removeFromPlayer`): turning it off or retuning removes only the radio's songs. It took the listener's own songs between them too, and when shuffled even others; a single radio song stayed. Places are looked up again before each removal, as the song can change meanwhile.
+2. **Sleep timer** (`music_player_background_task.dart`): a song that repeats counts (`positionDiscontinuityStream`, as `mediaItem` doesn't change). That stream also reports karaoke and a reload after an error as a finished song, so anything from or to loading is left out. `endsWithCurrent` tells crossfade and the DJ that no other song follows: the timer's last song, its fade-out, or Repeat one without the radio. "Finish last track" does what its box shows.
+3. **Downloads** (`_advanceQueue`): each song is looked up again when its turn comes, so what's deleted meanwhile isn't downloaded. Going offline, a full phone or deleting stops the rest of the batch; connection errors don't, as one download that works lets the others go on.
+4. **Sorting:** "Cancel changes" and a genre filter no longer reset the saved sorting. Offline, turning the order around keeps "Play count" and such. Offline favourites with none known shows nothing instead of everything.
+5. **Smaller:** a quick pause and play with only one of the fades on; two fades running into each other; an error when closing the queue while it scrolls; leaving karaoke without a connection; Save in the Home section editor follows the title as it's typed.
+
+Left as they are:
+- Offline, "Favourite genres" shows all genres: they aren't filtered there at all.
+- Retuning the radio keeps the listener's Next Up songs.
+- A song moved in the queue in the same instant the radio is turned off could still make it remove the wrong one: the player package works out places before its own lock.
+- The download queue and the favourites queries have no unit test, since they need the on-device database.
 
 ## 1.6.112: listening history of all devices together (2026-12-31)
 
@@ -246,6 +262,7 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 
 ## To check next
 
+- **1.6.113 on the phone:** delete an album while it downloads: nothing of it should come back, and other downloads should go on. Offline, filter on favourites, and turn the order around with "Play count" chosen. Sleep timer on "After current track" with crossfade on: no bit of the next song. Turn the radio off with songs of your own queued.
 - **1.6.112 on two devices:** both on 1.6.112. Play and skip some songs on one: the other's Year in Music and learned skips should show them after both have synced (up to 10 minutes later). Change a setting on one and open the app on the other: it should be there right away, without a restart. Block an artist on each before syncing: both should stay blocked.
 - **1.6.111 on two devices:** turn on Server hub → Sync settings on one, join from the other, and see that both have the same theme and home screen. Change something on one: the other should say so within half a minute while it's open, and have it after "Restart now". Also: connect a Bluetooth device with a sound profile, which shouldn't change the other device.
 - **1.6.110 on the phone:** in airplane mode (not the app's offline mode), tap "More like this" or "Go to album": it should say it couldn't connect. Ask for a playlist by voice in the car: it should stay on.
@@ -275,8 +292,8 @@ Already fixed, or not seen again. No need to re-investigate unless they come bac
 | `MissingPluginException` on background engines | `BackgroundChannels.kt` registers them. Last seen 31 October |
 | Screen wakelock `PlatformException` | Goes through `screen_wakelock.dart` now. Seen once, 5 November |
 | Songs skipped on HTTP 500 and 404 | None since 29 October. Cause never established. The skips of 26 December were the disco compilation and lost signal, see "1.6.104" |
-| `bool`/`double?` cast in `ScrollPosition.restoreScrollOffset` | Not seen since 26 October (115 times in one hour). **Cause never found**, so it may return |
-| Null check in `scrollToKey` (`queue_list.dart:85`) | Not seen since 27 October. Code not rechecked |
+| `bool`/`double?` cast in `ScrollPosition.restoreScrollOffset` | Not seen since 26 October (115 times in one hour). Most likely a text field without a key of its own in a list that remembers its place (`dj_voice_settings_screen.dart`), fixed in 1.6.92 |
+| Null check in `scrollToKey` (`queue_list.dart:85`) | The queue was closed before it had scrolled. Fixed in 1.6.113 |
 
 Normal, no change needed:
 

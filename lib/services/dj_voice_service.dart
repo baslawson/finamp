@@ -744,7 +744,7 @@ class DjVoiceService {
     final remaining = duration - player.playbackPosition;
     if (remaining > _preparationLead.value) return;
     final upcoming = queue.getQueue();
-    final next = upcoming.nextUp.firstOrNull ?? upcoming.queue.firstOrNull;
+    final next = queue.endsWithCurrent(player) ? null : upcoming.nextUp.firstOrNull ?? upcoming.queue.firstOrNull;
     // A party request gets its shout-out even when it isn't the DJ's turn yet.
     final shoutOut = next != null && PartyService.shoutOutFor(next) != null;
     if (!shoutOut && (!_appliesTo(current) || _songsSinceTalk + 1 < _cadence.every)) return;

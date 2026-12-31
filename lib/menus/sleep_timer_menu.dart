@@ -52,7 +52,7 @@ class _SleepTimerMenuState extends State<SleepTimerMenu> {
       oldTimer?.secondsLength ?? DefaultSettings.sleepTimerDurationSeconds,
       oldTimer?.tracksLength ?? 0,
     );
-    finishTrack = (oldTimer?.tracksLength ?? 0) > 0;
+    finishTrack = newSleepTimer.secondsLength > 0 && newSleepTimer.tracksLength > 0;
     selectedMode = switch (newSleepTimer) {
       SleepTimer(secondsLength: > 0) => _MenuPage.minutes,
       SleepTimer(tracksLength: 1) => _MenuPage.currentTrack,
@@ -130,7 +130,7 @@ class _SleepTimerMenuState extends State<SleepTimerMenu> {
                           selectedMode = _MenuPage.values[i];
                           switch (selectedMode) {
                             case _MenuPage.minutes:
-                              newSleepTimer.tracksLength = 0;
+                              newSleepTimer.tracksLength = finishTrack ? 1 : 0;
                               newSleepTimer.secondsLength = DefaultSettings.sleepTimerDurationSeconds;
                             case _MenuPage.tracks:
                               newSleepTimer.tracksLength = 5; // Default to 5 tracks

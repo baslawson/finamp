@@ -298,6 +298,10 @@ class DownloadsService {
     return true;
   }
 
+  /// Whether the downloads queue can't go on with what it's in the middle of either: there's no room left, or the
+  /// listener is deleting. After connection errors it can, as one that works lets all of them go on.
+  bool get downloadsHalted => _fileSystemFull || _userDeleteRunning;
+
   /// Causes the downloads queue to stop processing new items
   bool get allowDownloads => allowSyncs && !syncBuffer.isRunning;
 
@@ -1655,6 +1659,8 @@ class DownloadsService {
     List<int> favoriteIds = [];
     if (onlyFavorites) {
       favoriteIds = _getFavoriteIds() ?? [];
+      // Looking for any of none would find everything.
+      if (favoriteIds.isEmpty) return [];
     }
     var stub = DownloadStub.fromItem(type: DownloadItemType.collection, item: item);
 
@@ -1708,6 +1714,8 @@ class DownloadsService {
     List<int> favoriteIds = [];
     if (onlyFavorites) {
       favoriteIds = _getFavoriteIds() ?? [];
+      // Looking for any of none would find everything.
+      if (favoriteIds.isEmpty) return Future.value([]);
     }
     return _isar.downloadItems
         .where()
@@ -1789,6 +1797,7 @@ class DownloadsService {
     List<int> libraryFilteredIds = [];
     if (onlyFavorites && !includeItemTypes.contains(BaseItemDtoType.genre)) {
       favoriteIds = _getFavoriteIds() ?? [];
+      if (favoriteIds.isEmpty) return Future.value([]);
     }
     if (fullyDownloaded) {
       final libraryId = _finampUserHelper.currentUser?.currentViewId;

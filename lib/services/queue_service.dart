@@ -2018,37 +2018,34 @@ class QueueService {
   Future<void> clearRadioTracks({bool allQueued = false}) async {
     _queueServiceLogger.finer("Clearing radio tracks from queue.");
     await withRadioLock(() async {
-      final radioIndices = _queue
-          .asMap()
-          .entries
-          .where((entry) {
-            return allQueued || entry.value.source.type == QueueItemSourceType.radio;
-          })
-          .map((entry) => entry.key)
-          .toList();
-      if (radioIndices.isEmpty) {
-        return;
-      }
-      List<int> adjustedIndicesToRemove = [];
-      for (final index in radioIndices) {
-        int adjustedQueueIndex = getActualIndexByLinearIndex(_currentQueueIndex + _queueNextUp.length + index + 1);
-        adjustedIndicesToRemove.add(adjustedQueueIndex);
-      }
-      int currentRangeEnd = adjustedIndicesToRemove.last;
-      int currentRangeStart = currentRangeEnd;
-      // remove from the back to avoid index shifting
-      for (final adjustedIndex in adjustedIndicesToRemove.reversed.skip(1)) {
-        if (adjustedIndex == currentRangeStart - 1 && adjustedIndex != adjustedIndicesToRemove.first) {
-          currentRangeStart = adjustedIndex;
-        } else {
-          // remove in batches to improve performance
-          await _audioHandler.removeFinampQueueItemRange(adjustedIndex, currentRangeEnd + 1);
-          currentRangeStart = adjustedIndex;
-          currentRangeEnd = adjustedIndex;
-        }
-      }
+      final leaving = _queue.where((item) => allQueued || item.source.type == QueueItemSourceType.radio).toList();
+      if (leaving.isEmpty) return;
+      await _removeFromPlayer(leaving);
       _buildQueueFromNativePlayerQueue();
     });
+  }
+
+  /// Takes the [leaving] songs out of the player, but not the one playing. When shuffled they're all over the place.
+  Future<void> _removeFromPlayer(Iterable<FinampQueueItem> leaving) async {
+    final ids = {for (final item in leaving) item.id};
+    while (ids.isNotEmpty) {
+      // Looked up each time, as the song or the queue can change in between.
+      final state = _audioHandler.sequenceState;
+      final entries = [for (final source in state.sequence) (source.tag as FinampQueueItem).id];
+      final end = entries.lastIndexWhere(ids.contains);
+      if (end < 0) return;
+      if (end == state.currentIndex) {
+        ids.remove(entries[end]);
+        continue;
+      }
+      // In ranges, which is quicker.
+      var start = end;
+      while (start > 0 && start - 1 != state.currentIndex && ids.contains(entries[start - 1])) {
+        start--;
+      }
+      ids.removeAll(entries.getRange(start, end + 1));
+      await _audioHandler.removeFinampQueueItemRange(start, end + 1);
+    }
   }
 
   /// Replaces the upcoming tracks with [slice] without interrupting the current track.
@@ -2058,7 +2055,7 @@ class QueueService {
       return _startSlicePlayback(slice: slice);
     }
 
-    final upcomingCount = _queueNextUp.length + _queue.length;
+    final upcoming = [..._queueNextUp, ..._queue];
 
     archiveSavedQueue();
 
@@ -2066,31 +2063,11 @@ class QueueService {
 
     await _appendToQueue(slice, afterTrack: _currentTrack?.baseItem, pinFirst: pinFirst);
 
-    final adjustedIndicesToRemove = List.generate(
-      upcomingCount,
-      (index) => getActualIndexByLinearIndex(_currentQueueIndex + index + 1),
-    )..sort();
-
-    if (upcomingCount > 0) {
-      int currentRangeEnd = adjustedIndicesToRemove.last;
-      int currentRangeStart = currentRangeEnd;
-      // remove from the back to avoid index shifting
-      for (final adjustedIndex in adjustedIndicesToRemove.reversed.skip(1)) {
-        if (adjustedIndex == currentRangeStart - 1) {
-          currentRangeStart = adjustedIndex;
-        } else {
-          // remove in batches to improve performance
-          await _audioHandler.removeFinampQueueItemRange(currentRangeStart, currentRangeEnd + 1);
-          currentRangeStart = adjustedIndex;
-          currentRangeEnd = adjustedIndex;
-        }
-      }
-      await _audioHandler.removeFinampQueueItemRange(currentRangeStart, currentRangeEnd + 1);
-    }
+    await _removeFromPlayer(upcoming);
 
     _buildQueueFromNativePlayerQueue();
 
-    _queueServiceLogger.fine("Replaced $upcomingCount upcoming items with items from '${slice.source.name}'");
+    _queueServiceLogger.fine("Replaced ${upcoming.length} upcoming items with items from '${slice.source.name}'");
   }
 
   /// After blocking [artists] (or resting the song [track]): their songs still to come leave the queue where blocks
@@ -2819,6 +2796,13 @@ class QueueService {
       artUri: artUri,
     );
   }
+}
+
+extension SongEnd on QueueService {
+  /// Whether no other song follows the current one by itself: it's repeated (which the radio doesn't do), or [player]
+  /// stops with it.
+  bool endsWithCurrent(MusicPlayerBackgroundTask player) =>
+      player.stopsAfterCurrent || (loopMode == FinampLoopMode.one && !FinampSettingsHelper.finampSettings.radioEnabled);
 }
 
 class NextUpShuffleOrder extends ShuffleOrder {

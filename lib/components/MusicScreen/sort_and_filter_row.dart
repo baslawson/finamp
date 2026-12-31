@@ -34,7 +34,7 @@ abstract class SortAndFilterController {
     if (genre != null) {
       processedFilters.add(ItemFilter(type: ItemFilterType.genreFilter, extras: genre));
     }
-    _updateConfiguration(_config.copyWith(filters: processedFilters));
+    _notifier.value = _SortControllerState(_config.copyWith(filters: processedFilters), _type);
   }
 
   // Updating the whole configuration can only be done by the tracing controller via the filter menu, so that changes
@@ -302,11 +302,15 @@ class SortAndFilterRow extends ConsumerWidget {
                               ),
                               child: ActiveFilterChip(
                                 filter: filter,
-                                onRemove: () => controller._updateConfiguration(
-                                  currentConfig.copyWith(
-                                    filters: currentConfig.filters.whereNot((x) => x.type == filter.type).toSet(),
-                                  ),
-                                ),
+                                onRemove: () {
+                                  // Offline a sorting can be replaced for now, which isn't to be kept.
+                                  final chosen = ref.read(_unresolvedSortProvider(controller));
+                                  controller._updateConfiguration(
+                                    chosen.copyWith(
+                                      filters: chosen.filters.whereNot((x) => x.type == filter.type).toSet(),
+                                    ),
+                                  );
+                                },
                                 onSecondaryPress: showMenu,
                               ),
                             ),
@@ -322,13 +326,14 @@ class SortAndFilterRow extends ConsumerWidget {
                   icon: currentConfig.sortOrder.getIcon(),
                   text: currentConfig.sortBy.toLocalisedString(context.l10n),
                   onPressed: showMenu,
-                  onPressedSecondary: () => controller._updateConfiguration(
-                    currentConfig.copyWith(
-                      sortOrder: currentConfig.sortOrder == SortOrder.ascending
-                          ? SortOrder.descending
-                          : SortOrder.ascending,
-                    ),
-                  ),
+                  onPressedSecondary: () {
+                    final chosen = ref.read(_unresolvedSortProvider(controller));
+                    controller._updateConfiguration(
+                      chosen.copyWith(
+                        sortOrder: chosen.sortOrder == SortOrder.ascending ? SortOrder.descending : SortOrder.ascending,
+                      ),
+                    );
+                  },
                 ),
             ],
           ),
@@ -650,11 +655,14 @@ class _SortAndFilterMenuState extends ConsumerState<SortAndFilterMenu>
   @override
   bool get applyChangesImmediately => false;
 
+  /// As it was when the menu opened: a controller that follows the settings doesn't have those itself.
+  late final SortAndFilterConfiguration _opened;
+
   @override
   void initState() {
     super.initState();
 
-    currentConfig = ref.read(_unresolvedSortProvider(widget.controller));
+    currentConfig = _opened = ref.read(_unresolvedSortProvider(widget.controller));
   }
 
   @override
@@ -663,7 +671,7 @@ class _SortAndFilterMenuState extends ConsumerState<SortAndFilterMenu>
       ...(widget.removeOnly ? _getRemoveOnlyMenuEntries(context) : _getMenuEntries(context)),
       SizedBox(
         height: 40.0,
-        child: currentConfig != controller._config
+        child: currentConfig != _opened
             ? Align(
                 alignment: AlignmentGeometry.directional(0.0, 0.7),
                 child: Text(
@@ -678,12 +686,12 @@ class _SortAndFilterMenuState extends ConsumerState<SortAndFilterMenu>
       ),
       SizedBox(height: 8.0),
       SimpleButton(
-        disabled: currentConfig == controller._config,
+        disabled: currentConfig == _opened,
         text: context.l10n.cancelChanges,
         icon: TablerIcons.x,
         onPressed: () {
           setState(() {
-            currentConfig = controller._config;
+            currentConfig = _opened;
           });
           //Navigator.of(context).pop(false);
         },

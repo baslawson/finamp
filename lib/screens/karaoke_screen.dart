@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/components/karaoke_export_sheet.dart';
 import 'package:finamp/components/karaoke_part_text.dart';
 import 'package:finamp/extensions/localizations.dart';
@@ -303,12 +304,12 @@ class _KaraokeScreenState extends ConsumerState<KaraokeScreen> with SingleTicker
     try {
       await _practice.close();
       if (_queueId != null) await _player.setKaraokeMix(queueId: _queueId!);
-      await WidgetsBinding.instance.endOfFrame;
-      if (mounted) Navigator.of(context).pop();
     } catch (error) {
-      _leaving = false;
-      if (mounted) setState(() => _error = error.toString());
+      // As without a connection: the karaoke version plays on, and the screen closes all the same.
+      GlobalSnackbar.error(error);
     }
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted) Navigator.of(context).pop();
   }
 
   Widget _controls(BuildContext context) {

@@ -35,9 +35,13 @@ class _Player extends Fake implements MusicPlayerBackgroundTask {
   Duration get playerDuration => const Duration(minutes: 3);
   @override
   Duration playbackPosition = Duration.zero;
+  @override
+  bool get stopsAfterCurrent => false;
 }
 
 class _Queue extends Fake implements QueueService {
+  @override
+  FinampLoopMode get loopMode => FinampLoopMode.none;
   _Queue(int number, {Duration? resumedAt, bool withNext = false}) {
     source = QueueItemSource.rawId(
       type: QueueItemSourceType.radio,

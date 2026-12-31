@@ -39,12 +39,16 @@ class _Player extends Fake implements MusicPlayerBackgroundTask {
   Duration playbackPosition = Duration.zero;
   @override
   double get djVoiceBaseVolume => 1;
+  @override
+  bool get stopsAfterCurrent => false;
   final volumes = <double>[];
   @override
   Future<void> setVoiceVolume(double value) async => volumes.add(value);
 }
 
 class _Queue extends Fake implements QueueService {
+  @override
+  FinampLoopMode get loopMode => FinampLoopMode.none;
   final info = FinampQueueInfo(
     id: 'active-voice-navigation',
     previousTracks: [],

@@ -73,9 +73,12 @@ void scrollToKey({required GlobalKey key, Duration duration = const Duration(mil
   // add a delay.
   // TODO either watch for previous tracks renderobject to be correct height or just calculate scroll offset ourselves without delay.
   await Future<void>.delayed(Duration(milliseconds: 200));
+  // The queue can be closed by now.
+  final context = key.currentContext;
+  if (context == null || !context.mounted) return;
   await Scrollable.ensureVisible(
-    key.currentContext!,
-    duration: MediaQuery.disableAnimationsOf(key.currentContext!) ? Duration.zero : duration,
+    context,
+    duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : duration,
     curve: Curves.easeInOutCubic,
     alignmentPolicy: ScrollPositionAlignmentPolicy.explicit,
   );

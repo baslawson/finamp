@@ -99,6 +99,7 @@ class _HomeScreenSectionConfigurationMenuState extends ConsumerState<HomeScreenS
   // TODO the tab types should probably just be separate widgets.
 
   String tabTitle = "";
+  late final _titleController = TextEditingController(text: tabTitle);
   LibraryId tabLibrary = currentLibraryPlaceholder;
   ContentType tabContent = ContentType.tracks;
   StaticSortAndFilterController tabSortController = StaticSortAndFilterController(
@@ -191,6 +192,7 @@ class _HomeScreenSectionConfigurationMenuState extends ConsumerState<HomeScreenS
   @override
   void dispose() {
     searchListener.dispose();
+    _titleController.dispose();
     super.dispose();
   }
 
@@ -523,8 +525,7 @@ class _HomeScreenSectionConfigurationMenuState extends ConsumerState<HomeScreenS
               child: Text(context.l10n.sectionTitle, style: Theme.of(context).textTheme.bodyMedium),
             ),
             TextField(
-              controller: TextEditingController(text: tabTitle)
-                ..selection = TextSelection.fromPosition(TextPosition(offset: tabTitle.length)),
+              controller: _titleController,
               decoration: InputDecoration(
                 hintText: context.l10n.egFavoriteTracks,
                 filled: true,
@@ -544,19 +545,29 @@ class _HomeScreenSectionConfigurationMenuState extends ConsumerState<HomeScreenS
         ),
       ],
       SizedBox(height: 24.0),
-      if (tabTitle == "" && selectedSectionType == _SectionType.tab)
-        Text(
-          context.l10n.customSectionTitleRequired,
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.error),
+      // Only these follow the title as it's typed: the preview would load everything again.
+      ListenableBuilder(
+        listenable: _titleController,
+        builder: (context, _) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (tabTitle == "" && selectedSectionType == _SectionType.tab)
+              Text(
+                context.l10n.customSectionTitleRequired,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.error),
+              ),
+            SizedBox(height: 8.0),
+            CTAMedium(
+              text: context.l10n.save,
+              icon: TablerIcons.device_floppy,
+              disabled: !savingEnabled,
+              onPressed: () {
+                Navigator.of(context).pop(currentSectionInfo);
+              },
+            ),
+          ],
         ),
-      SizedBox(height: 8.0),
-      CTAMedium(
-        text: context.l10n.save,
-        icon: TablerIcons.device_floppy,
-        disabled: !savingEnabled,
-        onPressed: () {
-          Navigator.of(context).pop(currentSectionInfo);
-        },
       ),
       SizedBox(height: 350.0),
     ];

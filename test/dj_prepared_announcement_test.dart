@@ -35,6 +35,8 @@ class _Player extends Fake implements MusicPlayerBackgroundTask {
   Duration get playerDuration => const Duration(minutes: 3);
   @override
   Duration playbackPosition = Duration.zero;
+  @override
+  bool stopsAfterCurrent = false;
 }
 
 const _source = QueueItemSource.rawId(
@@ -63,6 +65,8 @@ class _Queue extends Fake implements QueueService {
   FinampQueueInfo getQueue() => info;
   @override
   FinampQueueItem? getCurrentTrack() => info.currentTrack;
+  @override
+  FinampLoopMode get loopMode => FinampLoopMode.none;
 }
 
 Future<void> _until(FutureOr<bool> Function() condition) async {
@@ -203,6 +207,18 @@ void main() {
       expect(await directory.list().toList(), isEmpty);
       expect(player.playbackState.value.playing, isTrue);
       expect(queue.info.currentTrack!.item.id, 'current');
+    }),
+  );
+
+  test(
+    "no other song is announced when the sleep timer ends with this one",
+    () => preparing(() async {
+      player.stopsAfterCurrent = true;
+      queue.info.queue = [_track('replacement')];
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      expect(calls, 1);
+      player.stopsAfterCurrent = false;
+      await _until(() => calls == 2);
     }),
   );
 

@@ -26,6 +26,10 @@ class _Queue extends Fake implements QueueService {
   );
   @override
   Future<void> reloadQueue({bool archiveQueue = false}) async => reloads++;
+  @override
+  FinampQueueItem? getCurrentTrack() => songs.firstOrNull;
+  @override
+  bool isReloadOf(String? before, String id) => false;
 }
 
 /// What's downloaded by now, which the queue doesn't know.

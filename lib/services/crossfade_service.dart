@@ -197,7 +197,7 @@ class CrossfadeService {
   }
 
   /// Jumps to just before the crossfade into the next song, to hear the hand-over right away. False when that isn't
-  /// possible (nothing playing, crossfade off, or a song too short).
+  /// possible (nothing playing or following, crossfade off, or a song too short).
   static Future<bool> tryNow() async {
     final player = GetIt.instance<MusicPlayerBackgroundTask>();
     final duration = _songDuration(player);
@@ -206,6 +206,7 @@ class CrossfadeService {
     final next = upcoming.nextUp.firstOrNull ?? upcoming.queue.firstOrNull;
     final seconds = fadeSeconds(current?.baseItemId.raw, next?.baseItemId.raw, _settings.seconds);
     if (!active ||
+        queue.endsWithCurrent(player) ||
         duration == null ||
         current == null ||
         next == null ||
@@ -370,9 +371,7 @@ class CrossfadeService {
 
     if (!_fading && window.start - position <= _preparationLead.value) {
       final upcoming = queue.getQueue();
-      final next = queue.loopMode == FinampLoopMode.one
-          ? null
-          : (upcoming.nextUp.firstOrNull ?? upcoming.queue.firstOrNull);
+      final next = queue.endsWithCurrent(player) ? null : (upcoming.nextUp.firstOrNull ?? upcoming.queue.firstOrNull);
       if (next == null || keepsGapless(current.item, next.item)) {
         if (_nextId != null) await _cancel();
         return;
@@ -515,7 +514,9 @@ class CrossfadeService {
   /// join them; zero when they won't be crossfaded. Only reads the timing, for the DJ to plan its line against.
   static Duration overlapBefore(FinampQueueItem current, FinampQueueItem next, Duration duration) {
     if (!active || _skipForCurrentId == current.id || keepsGapless(current.item, next.item)) return Duration.zero;
-    if (GetIt.instance.isRegistered<QueueService>() && GetIt.instance<QueueService>().loopMode == FinampLoopMode.one) {
+    if (GetIt.instance.isRegistered<QueueService>() &&
+        GetIt.instance.isRegistered<MusicPlayerBackgroundTask>() &&
+        GetIt.instance<QueueService>().endsWithCurrent(GetIt.instance<MusicPlayerBackgroundTask>())) {
       return Duration.zero;
     }
     final seconds = fadeSeconds(current.baseItemId.raw, next.baseItemId.raw, _settings.seconds);

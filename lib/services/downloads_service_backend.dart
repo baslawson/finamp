@@ -332,7 +332,16 @@ class IsarTaskQueue implements TaskQueue {
               _finampUserHelper.currentUser == null) {
             await Future<void>.delayed(const Duration(milliseconds: 500));
           }
+          var stopped = false;
           await SchedulerBinding.instance.scheduleTask(() {
+            // Waiting for its turn can take long: it may have been deleted by now, or the app gone offline.
+            if (_downloadsService.downloadsHalted || FinampSettingsHelper.finampSettings.isOffline) {
+              stopped = true;
+              return null;
+            }
+            final waiting = _isar.downloadItems.getSync(task.isarId);
+            if (waiting == null || waiting.state != DownloadItemState.enqueued || waiting.file == null) return null;
+            task = waiting;
             _activeDownloads.add(task.isarId);
             try {
               // Base URL shouldn't be null at this point (user has to be logged in
@@ -383,6 +392,7 @@ class IsarTaskQueue implements TaskQueue {
             }
             // Set priority high to prevent stalling
           }, Priority.animation + 50);
+          if (stopped) return;
           // This helps prevent choking the method channel, see MemoryTaskQueue
           await Future<void>.delayed(const Duration(milliseconds: 20));
         }
