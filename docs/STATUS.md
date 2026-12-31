@@ -5,12 +5,12 @@ Working notes for this fork. This repository is public: no server addresses, acc
 ## Where things are
 
 - Branch `library-search`, pushed to the `fork` remote (`baslawson/finamp`). `origin` is upstream `jmshrv/finamp`.
-- Latest release: **1.6.110** (`74fe5f5b`), built from `0b4f2af8`: failed taps say so, smart playlists stay whole. Before it, 1.6.109 (`c47dad65`): playlists keep their order, covers don't wait for each other.
+- Latest release: **1.6.111** (`477042ee`), built from `cab1882f`: the same settings on every device. Before it, 1.6.110 (`74fe5f5b`): failed taps say so, smart playlists stay whole.
 - Release steps:
   1. Commit the change. Its message body becomes the release notes, so write it for users.
   2. Commit the `pubspec.yaml` version bump as `Release X.Y.Z`, directly after it.
   3. Tag `vX.Y.Z` and push the branch and the tag. `release-plus.yml` tests, builds the signed APKs and publishes.
-- **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.110). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
+- **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.111). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
 - Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,974 tests on 2026-12-31). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
@@ -41,7 +41,7 @@ Not done yet:
 
 ## 1.6.111: the same settings on every device (2026-12-31)
 
-Server hub → Sync settings. Off until turned on, with a password entered once on each device. **Needs the analyzer update** (`hub_vault.py`, `/api/vault`); without it the app says the server needs updating.
+Server hub → Sync settings. Off until turned on, with a password entered once on each device. **Needs the analyzer update** (`hub_vault.py`, `/api/vault`); without it the app says the server needs updating. **On the server since 2026-12-31** (image `finamp-analyzer:runtime-20261231`, the previous one with `hub.py`, `hub_core.py` and `hub_vault.py`). To go back: `compose.yaml.before-settings-sync` and the two `.before-settings-sync` files, with image `runtime-20261230`; it ignores the two new tables.
 
 1. **The hub only stores bytes** (`hub_vault.py`): per account one encrypted settings blob with a revision, and encrypted files. A save names the revision it was merged with, so of two devices saving at once the second merges again. A file nothing names any more goes after a day.
 2. **Encryption** (`settings_vault.dart`): Argon2id and AES-256-GCM. The device keeps the key, not the password. A file's name on the hub is an HMAC, so it says nothing about the file. Another password makes a new vault: other devices then ask for it.
@@ -231,6 +231,7 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 
 ## To check next
 
+- **1.6.111 on two devices:** turn on Server hub → Sync settings on one, join from the other, and see that both have the same theme and home screen. Change something on one: the other should say so within half a minute while it's open, and have it after "Restart now". Also: connect a Bluetooth device with a sound profile, which shouldn't change the other device.
 - **1.6.110 on the phone:** in airplane mode (not the app's offline mode), tap "More like this" or "Go to album": it should say it couldn't connect. Ask for a playlist by voice in the car: it should stay on.
 - **1.6.109 on the phone:** view a playlist sorted by name, edit it and take out one song: the others should keep the playlist's own order. Scroll through covers with a bad signal: they should come back by themselves. Untick a playlist in the add-to-playlist menu and close it straight away.
 - **1.6.108 on the phone:** a new log after a day of use, to compare with 1.6.103 (1.3 s for a request after a pause, 2.6 s for a song's details with lyrics); lock-screen lyrics after a lost connection with the screen off.
