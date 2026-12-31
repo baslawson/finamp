@@ -585,6 +585,7 @@ void main() {
         "lib/services/queue_service.dart", // The cover for Android Auto.
         "lib/services/rolling_reserve_service.dart", // queue-reserve
         "lib/services/settings_backup_service.dart",
+        "lib/services/settings_sync_service.dart", // settings-sync
       };
       final name = RegExp(r"getApplicationSupportDirectory\(\)\)\.path\}/([A-Za-z0-9_.-]+)");
       final found = <String>{};

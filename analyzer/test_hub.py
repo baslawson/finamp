@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import io
 import json
@@ -20,8 +21,10 @@ from hub import Hub, create_app
 from hub_core import Actor, Jellyfin, Store, revision
 from hub_jobs import Jobs
 from hub_radio import Radio, scheduled_program
+from hub_vault import Vaults
 
 OWNER, OTHER, SONG, SECOND = 'a' * 32, 'b' * 32, 'c' * 32, 'd' * 32
+VAULT, FILE = 'e' * 32, 'f' * 64
 
 
 class HubTests(unittest.TestCase):
@@ -553,6 +556,104 @@ class HubTests(unittest.TestCase):
         self.assertEqual(len(own), 1)
         self.assertEqual(own[0]['playedMs'], 5000)
         self.assertEqual(self.api('GET', '/sync', headers={**self.headers, 'X-Jellyfin-Token': 'other'}).json()['history'], [])
+
+    def vault(self, base, payload=b'locked', files=(), vault=VAULT, headers=None):
+        return self.api('PUT', '/vault', {'id': vault, 'base': base, 'files': list(files),
+            'payload': base64.b64encode(payload).decode()}, headers)
+
+    def vault_file(self, name, payload=b'sound', vault=VAULT, headers=None):
+        return self.client.put(f'/hub/api/vault/files/{vault}/{name}', content=payload,
+            headers={**(headers or self.headers), 'Content-Type': 'application/octet-stream'})
+
+    def test_vault_only_takes_settings_merged_with_the_latest(self):
+        state = self.api('GET', '/vault').json()
+        self.assertAlmostEqual(state.pop('time'), time.time(), delta=60)
+        self.assertEqual(state, {'id': None, 'revision': 0})
+        self.assertEqual(self.api('GET', '/vault/settings').status_code, 404)
+        first = self.vault(0).json()['revision']
+        # A number that was used before a backup was restored, or the settings deleted, never comes again.
+        self.assertGreaterEqual(first, int(time.time() * 1000) - 60000)
+        self.assertEqual(self.vault(0, b'late').status_code, 409)
+        self.assertEqual(self.vault(1, b'\x00\xffnext').status_code, 409)
+        second = self.vault(first, b'\x00\xffnext').json()['revision']
+        self.assertGreater(second, first)
+        read = self.api('GET', '/vault/settings').json()
+        self.assertEqual((read['revision'], base64.b64decode(read['payload'])), (second, b'\x00\xffnext'))
+        self.assertEqual(self.api('GET', '/vault').json()['revision'], second)
+        self.api('DELETE', '/vault')
+        self.assertEqual(self.vault(second).status_code, 409)
+
+    def test_vault_belongs_to_one_account(self):
+        other = {**self.headers, 'X-Jellyfin-Token': 'other'}
+        self.vault_file(FILE)
+        self.vault(0, files=[FILE])
+        self.assertEqual(self.api('GET', '/vault', headers=other).json()['revision'], 0)
+        self.assertEqual(self.api('GET', '/vault/settings', headers=other).status_code, 404)
+        self.assertEqual(self.api('GET', f'/vault/files/{VAULT}/{FILE}', headers=other).status_code, 404)
+        self.assertEqual(self.api('GET', f'/vault/files/{VAULT}', headers=other).json(), {'files': []})
+        self.vault(0, b'theirs', headers=other)
+        self.assertEqual(self.api('DELETE', '/vault', headers=other).status_code, 200)
+        self.assertEqual(base64.b64decode(self.api('GET', '/vault/settings').json()['payload']), b'locked')
+        for method, path in [('GET', '/vault'), ('GET', '/vault/settings'), ('DELETE', '/vault')]:
+            self.assertEqual(self.api(method, path, headers={}).status_code, 401)
+
+    def test_vault_files_come_first_and_go_once_unnamed(self):
+        self.assertEqual(self.vault(0, files=[FILE]).status_code, 409)
+        self.assertEqual(self.vault_file(FILE).status_code, 200)
+        saved = self.vault(0, files=[FILE]).json()['revision']
+        read = self.api('GET', f'/vault/files/{VAULT}/{FILE}').json()
+        self.assertEqual(base64.b64decode(read['payload']), b'sound')
+        # Another device may just have sent this one, for settings still to come.
+        self.vault_file('2' * 64)
+        saved = self.vault(saved, files=[FILE]).json()['revision']
+        self.assertEqual(set(self.api('GET', f'/vault/files/{VAULT}').json()['files']), {FILE, '2' * 64})
+        with self.hub.store.connect() as db:
+            db.execute('UPDATE vault_files SET added=added-90000')
+        self.vault(saved, files=[FILE])
+        self.assertEqual(self.api('GET', f'/vault/files/{VAULT}').json()['files'], [FILE])
+
+    def test_another_password_replaces_the_vault(self):
+        self.vault_file(FILE)
+        saved = self.vault(0, files=[FILE]).json()['revision']
+        new = '3' * 32
+        self.assertEqual(self.vault(0, vault=new).status_code, 409)
+        self.assertEqual(self.vault(saved, b'new', vault=new).json()['id'], new)
+        self.assertEqual(self.api('GET', f'/vault/files/{VAULT}').json()['files'], [])
+
+    def test_vault_limits(self):
+        for body in [{'id': '../x', 'base': 0, 'files': [], 'payload': 'YQ=='}, {'id': VAULT, 'base': -1, 'files': [], 'payload': 'YQ=='},
+                {'id': VAULT, 'base': 0, 'files': 'all', 'payload': 'YQ=='}, {'id': VAULT, 'base': 0, 'files': [], 'payload': '?'},
+                {'id': VAULT, 'base': 0, 'files': [], 'payload': None}]:
+            self.assertEqual(self.api('PUT', '/vault', body).status_code, 400, body)
+        with patch.object(Vaults, 'LARGEST_SETTINGS', 100):
+            self.assertEqual(self.vault(0, b'x' * 101).status_code, 413)
+        with patch.object(Vaults, 'LARGEST_FILE', 100):
+            self.assertEqual(self.vault_file(FILE, b'x' * 101).status_code, 413)
+        with patch.object(Vaults, 'LARGEST_TOTAL', 100):
+            self.assertEqual(self.vault_file(FILE, b'x' * 60).status_code, 200)
+            self.assertEqual(self.vault_file(FILE, b'y' * 90).status_code, 200)
+            self.assertEqual(self.vault_file('2' * 64, b'x' * 60).status_code, 413)
+            # Another password's files have their own room, but not without end.
+            self.assertEqual(self.vault_file(FILE, b'x' * 100, vault='4' * 32).status_code, 200)
+            self.assertEqual(self.vault_file(FILE, b'x' * 100, vault='5' * 32).status_code, 413)
+            with self.hub.store.connect() as db:
+                db.execute('UPDATE vault_files SET added=added-90000')
+            self.assertEqual(self.vault_file(FILE, b'x' * 100, vault='5' * 32).status_code, 200)
+        # More than other requests may hold.
+        self.assertEqual(self.vault(0, b'x' * 1024 * 1024).status_code, 200)
+        self.assertEqual(self.vault_file(FILE, b'x' * 1024 * 1024).status_code, 200)
+
+    def test_vault_makes_room_when_a_file_comes(self):
+        named, replaced = '6' * 64, '7' * 64
+        with patch.object(Vaults, 'LARGEST_TOTAL', 100):
+            for name in [named, replaced]:
+                self.vault_file(name, b'x' * 50)
+            self.vault(0, files=[named])
+            self.assertEqual(self.vault_file(FILE, b'x' * 50).status_code, 413)
+            with self.hub.store.connect() as db:
+                db.execute('UPDATE vault_files SET added=added-90000')
+            self.assertEqual(self.vault_file(FILE, b'x' * 50).status_code, 200)
+            self.assertEqual(set(self.api('GET', f'/vault/files/{VAULT}').json()['files']), {named, FILE})
 
     def test_sync_queue_transfer_is_explicit(self):
         body = {'ids': [SONG, SECOND], 'index': 1, 'positionMs': 12500, 'playing': True, 'device': 'phone1'}

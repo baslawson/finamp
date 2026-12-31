@@ -8,6 +8,7 @@ import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/radio_preferences.dart';
 import 'package:finamp/services/server_hub_service.dart';
 import 'package:finamp/services/server_sync_merge.dart';
+import 'package:finamp/services/settings_sync_service.dart';
 import 'package:finamp/services/sync_upload_cache.dart';
 import 'package:flutter/widgets.dart';
 import 'package:get_it/get_it.dart';
@@ -44,7 +45,11 @@ class ServerSyncService {
     });
     _foreground = (WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed) == AppLifecycleState.resumed;
     _lifecycle = AppLifecycleListener(
-      onStateChange: (state) => _foreground = state == AppLifecycleState.resumed,
+      onStateChange: (state) {
+        _foreground = state == AppLifecycleState.resumed;
+        // What was just changed goes up before the app is put aside.
+        if (state == AppLifecycleState.hidden) unawaited(SettingsSyncService.instance.sync());
+      },
       onResume: () => unawaited(sync()),
     );
     if (startImmediately) unawaited(sync());
@@ -95,6 +100,8 @@ class ServerSyncService {
   }
 
   Future<void> sync({bool force = false}) async {
+    // By itself: with its own switch, and going on when this fails.
+    unawaited(SettingsSyncService.instance.sync());
     if (_busy) {
       _again = true;
       _againForced |= force;

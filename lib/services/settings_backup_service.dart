@@ -10,6 +10,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/scrobble_service.dart';
+import 'package:finamp/services/settings_fields.dart';
 import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
 import 'package:hive_ce/hive.dart';
@@ -69,6 +70,13 @@ typedef SettingsBackupSummary = ({
   int files,
 });
 
+/// Some of the settings, to change without touching the others. Null removes a preference or file.
+typedef SettingsChanges = ({
+  Map<String, Object?> preferences,
+  Map<int, Uint8List> fields,
+  Map<String, Uint8List?> files,
+});
+
 /// Saves every setting, the Jellyfin login and all saved keys in one encrypted file, and takes them over on another
 /// phone or a new install.
 ///
@@ -86,7 +94,7 @@ class SettingsBackupService {
     Future<Map<String, Object?>?> Function()? readAlarm,
     Future<void> Function(Map<String, Object?> alarm)? writeAlarm,
     Future<({String version, int build})> Function()? appVersion,
-  }) : _supportDirectory = supportDirectory ?? getApplicationSupportDirectory,
+  }) : supportDirectory = supportDirectory ?? getApplicationSupportDirectory,
        _readUser = readUser ?? _storedUser,
        _writeUser = writeUser ?? _storeUser,
        _readAlarm = readAlarm ?? _storedAlarm,
@@ -103,7 +111,7 @@ class SettingsBackupService {
   /// Far more than any real backup, which is a few MB at most.
   static const maxFileSize = 200 * 1024 * 1024;
 
-  final Future<Directory> Function() _supportDirectory;
+  final Future<Directory> Function() supportDirectory;
   final FinampUser? Function() _readUser;
   final void Function(FinampUser? user) _writeUser;
   final Future<Map<String, Object?>?> Function() _readAlarm;
@@ -134,7 +142,6 @@ class SettingsBackupService {
   };
 
   /// The files the user made or that hold what the app learned from them, by path in the support directory.
-  @visibleForTesting
   static final savedFiles = [
     RegExp(r"^smart_playlists\.json$"),
     RegExp(r"^skips\.json$"),
@@ -156,6 +163,7 @@ class SettingsBackupService {
     "new_releases.json": "a cache",
     "offline-dj": "mixes for this phone's downloads",
     "queue-reserve": "songs",
+    "settings-sync": "this phone's share in the settings sync: another one joins with the password",
     "scrobble_queue.jsonl": "listens still to be sent, which two phones would send twice",
     "sleep_sounds": "made again when needed",
     "tempo_estimates.json": "a cache",
@@ -165,7 +173,7 @@ class SettingsBackupService {
   static const _scrobbleUsers = ["scrobbleListenBrainzUser", "scrobbleLastFmUser"];
 
   Future<File> _localFile(String name) async =>
-      File(path_helper.joinAll([(await _supportDirectory()).path, ...name.split("/")]));
+      File(path_helper.joinAll([(await supportDirectory()).path, ...name.split("/")]));
 
   // ---- Export ----
 
@@ -182,14 +190,24 @@ class SettingsBackupService {
   /// a login or alarm that wasn't there.
   ///
   /// Unsent scrobbles are only in a snapshot when [withScrobbles], for an import about to take them away.
-  Future<Uint8List> _collect({required bool snapshot, bool withScrobbles = false}) async {
+  ///
+  /// With [changes] already made to them, they're for [applyChanges].
+  Future<Uint8List> _collect({
+    required bool snapshot,
+    bool withScrobbles = false,
+    SettingsChanges? changes,
+    bool undoable = true,
+  }) async {
     final version = await _appVersion();
     final user = _readUser();
     final prefs = <String, Object?>{
       for (final MapEntry(:key, :value) in (await SharedPreferencesAsync().getAll()).entries)
-        if (!_leftOut(key) && _typeOf(value) != null) key: {"type": _typeOf(value), "value": value},
+        if (!leftOut(key) && typeOf(value) != null) key: preferenceToJson(value!),
     };
-    final files = await _localFiles();
+    for (final MapEntry(:key, :value) in changes?.preferences.entries ?? const <MapEntry<String, Object?>>[]) {
+      value == null ? prefs.remove(key) : prefs[key] = preferenceToJson(value);
+    }
+    final files = await localFiles();
     if (withScrobbles) {
       files[_scrobbleQueue] = await _localFile(_scrobbleQueue);
     }
@@ -202,12 +220,24 @@ class SettingsBackupService {
       "build": version.build,
       "created": DateTime.now().toUtc().toIso8601String(),
       "snapshot": snapshot,
+      if (changes != null) "changes": true,
+      if (!undoable) "undoable": false,
     });
     add("preferences.json", prefs);
     add("user.json", user == null ? null : _userToJson(user));
     add("alarm.json", await _readAlarm());
-    archive.add(ArchiveFile.bytes("settings.hive", await _settingsBytes()));
+    final settings = FinampSettingsHelper.finampSettings;
+    archive.add(
+      ArchiveFile.bytes(
+        "settings.hive",
+        await _settingsBytes(changes == null ? settings : SettingsFields.replace(settings, changes.fields)),
+      ),
+    );
+    for (final MapEntry(:key, :value) in changes?.files.entries ?? const <MapEntry<String, Uint8List?>>[]) {
+      if (value != null) archive.add(ArchiveFile.bytes("files/$key", value));
+    }
     for (final MapEntry(:key, :value) in files.entries) {
+      if (changes?.files.containsKey(key) ?? false) continue;
       // There being no unsent scrobbles is saved too, so that going back takes away any that aren't this account's.
       final missing = key == _scrobbleQueue && !await value.exists();
       archive.add(ArchiveFile.bytes("files/$key", missing ? Uint8List(0) : await value.readAsBytes()));
@@ -220,14 +250,16 @@ class SettingsBackupService {
 
   static int _unpackedSize(Archive archive) => archive.files.fold(0, (total, file) => total + file.size);
 
-  static bool _leftOut(String key) =>
+  /// Whether a saved value stays on this phone, being no setting.
+  static bool leftOut(String key) =>
       leftOutPreferences.contains(key) ||
       // iOS and macOS keep some of the system's own values among the app's.
       key.startsWith("Apple") ||
       key.startsWith("NS") ||
       key.startsWith("com.apple.");
 
-  static String? _typeOf(Object? value) => switch (value) {
+  /// What a saved value is called in a backup, null for one that can't be in it.
+  static String? typeOf(Object? value) => switch (value) {
     bool() => "bool",
     int() => "int",
     double() => "double",
@@ -237,13 +269,13 @@ class SettingsBackupService {
   };
 
   /// The main settings in the app's own storage format, which reads settings from older versions too.
-  Future<Uint8List> _settingsBytes() async {
+  Future<Uint8List> _settingsBytes(FinampSettings settings) async {
     final folder = await Directory.systemTemp.createTemp("settings-backup-");
     try {
       final box = await Hive.openBox<FinampSettings>("settingsbackupexport", path: folder.path);
       final file = File(box.path!);
       try {
-        await box.put("FinampSettings", FinampSettingsHelper.finampSettings);
+        await box.put("FinampSettings", settings);
         await box.flush();
       } finally {
         await box.close();
@@ -264,8 +296,8 @@ class SettingsBackupService {
   }
 
   /// The [savedFiles] on this phone, by path in the support directory.
-  Future<Map<String, File>> _localFiles() async {
-    final root = await _supportDirectory();
+  Future<Map<String, File>> localFiles() async {
+    final root = await supportDirectory();
     final files = <String, File>{};
     Future<void> list(Directory folder) async {
       if (!await folder.exists()) return;
@@ -324,9 +356,11 @@ class SettingsBackupService {
         version: manifest["version"] as String,
         created: DateTime.parse(manifest["created"] as String),
         snapshot: snapshot,
+        changes: manifest["changes"] == true,
+        undoable: manifest["undoable"] != false,
         preferences: {
           for (final MapEntry(:key, :value) in (json("preferences.json") as Map<String, dynamic>).entries)
-            if (!_leftOut(key)) key: _preference(value as Map<String, dynamic>),
+            if (!leftOut(key)) key: preference(value as Map<String, dynamic>),
         },
         user: user == null ? null : _userFromJson(user),
         alarm: json("alarm.json") as Map<String, dynamic>?,
@@ -349,7 +383,9 @@ class SettingsBackupService {
     }
   }
 
-  static Object _preference(Map<String, dynamic> json) => switch (json["type"]) {
+  static Map<String, Object?> preferenceToJson(Object value) => {"type": typeOf(value), "value": value};
+
+  static Object preference(Map<String, dynamic> json) => switch (json["type"]) {
     "bool" => json["value"] as bool,
     "int" => json["value"] as int,
     "double" => (json["value"] as num).toDouble(),
@@ -392,6 +428,7 @@ class SettingsBackupService {
   //  3. before.zip becomes previous.zip, for undo: the import is done. Only now does it replace an older one.
   Future<File> _file(String name) => _localFile("settings-restore/$name");
   Future<File> get _prepared => _file("prepared.zip");
+  Future<File> get _changes => _file("changes.zip");
   Future<File> get _applying => _file("applying.zip");
   Future<File> get _before => _file("before.zip");
   Future<File> get _previous => _file("previous.zip");
@@ -423,11 +460,34 @@ class SettingsBackupService {
   /// Has the settings from before the last import come back when the app next starts.
   Future<void> prepareUndo() async => _write(await _prepared, await (await _previous).readAsBytes());
 
+  /// Makes [changes] to this phone's settings, all of them or, if one fails, none. Only as the app starts, like
+  /// [applyPrepared], and after it. When [undoable] the settings from before can be gone back to, in place of those from
+  /// before the last import.
+  Future<SettingsRestoreResult> applyChanges(SettingsChanges changes, {required bool undoable}) async {
+    try {
+      await _write(await _changes, await _collect(snapshot: true, changes: changes, undoable: undoable));
+    } catch (e) {
+      _logger.severe("Couldn't prepare changes to the settings (${e.runtimeType})");
+      return SettingsRestoreResult.failed;
+    }
+    return await _apply(await _changes) ?? SettingsRestoreResult.failed;
+  }
+
   /// Applies what was prepared, if anything. Called as the app starts, once its storage is open and before anything
   /// reads a setting. Never throws: the app must start whatever happens here.
   Future<SettingsRestoreResult?> applyPrepared() async {
     try {
-      final prepared = await _prepared, applying = await _applying, before = await _before;
+      // Cut short before they began. Whoever wanted them asks again: another try right now could end the same way.
+      await _delete(await _changes);
+    } catch (e) {
+      _logger.warning("Couldn't delete changes that weren't made (${e.runtimeType})");
+    }
+    return _apply(await _prepared);
+  }
+
+  Future<SettingsRestoreResult?> _apply(File prepared) async {
+    try {
+      final applying = await _applying, before = await _before;
       if (await applying.exists()) {
         if (await before.exists()) {
           _logger.warning("The last import was cut short: going back to the settings from before it");
@@ -460,7 +520,9 @@ class SettingsBackupService {
         for (final part in _parts(backup, staged)) {
           await part();
         }
-        await before.rename((await _previous).path);
+        // Going back is for this phone only: still synced, the old settings would come to the others too.
+        if (backup.undoing) await _delete(await _localFile("settings-sync/state.json"));
+        backup.undoable ? await before.rename((await _previous).path) : await _delete(before);
       } catch (e) {
         _logger.severe("The import failed (${e.runtimeType}): going back to the settings from before it");
         return await _goBack();
@@ -472,7 +534,7 @@ class SettingsBackupService {
       } catch (_) {
         // The next start does it.
       }
-      return backup.snapshot ? SettingsRestoreResult.undone : SettingsRestoreResult.imported;
+      return backup.undoing ? SettingsRestoreResult.undone : SettingsRestoreResult.imported;
     } catch (e) {
       _logger.severe("Couldn't apply the prepared settings (${e.runtimeType})");
       return SettingsRestoreResult.incomplete;
@@ -518,7 +580,7 @@ class SettingsBackupService {
 
   Future<bool> _wasUndoing() async {
     try {
-      return (await _read(await (await _applying).readAsBytes())).snapshot;
+      return (await _read(await (await _applying).readAsBytes())).undoing;
     } catch (_) {
       return false;
     }
@@ -551,11 +613,11 @@ class SettingsBackupService {
     final prefs = SharedPreferencesAsync();
     final own = await prefs.getAll();
     for (final key in own.keys) {
-      if (!_leftOut(key) && !backup.preferences.containsKey(key)) await prefs.remove(key);
+      if (!leftOut(key) && !backup.preferences.containsKey(key)) await prefs.remove(key);
     }
     for (final MapEntry(:key, :value) in backup.preferences.entries) {
       // Each one written rewrites them all on Android.
-      if (const DeepCollectionEquality().equals(own[key], value) && _typeOf(own[key]) == _typeOf(value)) continue;
+      if (const DeepCollectionEquality().equals(own[key], value) && typeOf(own[key]) == typeOf(value)) continue;
       await switch (value) {
         bool() => prefs.setBool(key, value),
         int() => prefs.setInt(key, value),
@@ -627,7 +689,7 @@ class SettingsBackupService {
       await file.parent.create(recursive: true);
       await value.rename(file.path);
     }
-    for (final MapEntry(:key, :value) in (await _localFiles()).entries) {
+    for (final MapEntry(:key, :value) in (await localFiles()).entries) {
       if (key == _listeningLog && !backup.snapshot) continue;
       if (!backup.files.containsKey(key)) await value.delete();
     }
@@ -811,6 +873,8 @@ class _Backup {
     required this.version,
     required this.created,
     required this.snapshot,
+    required this.changes,
+    required this.undoable,
     required this.preferences,
     required this.user,
     required this.alarm,
@@ -821,6 +885,11 @@ class _Backup {
   final String version;
   final DateTime created;
   final bool snapshot;
+
+  /// This phone's own settings with changes made to them, rather than ones to go back to.
+  final bool changes;
+  final bool undoable;
+  bool get undoing => snapshot && !changes;
   final Map<String, Object> preferences;
   final FinampUser? user;
   final Map<String, dynamic>? alarm;

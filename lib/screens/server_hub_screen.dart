@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'package:finamp/components/karaoke_links.dart';
+import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/models/jellyfin_models.dart';
+import 'package:finamp/screens/settings_sync_screen.dart';
 import 'package:finamp/services/dj_voice_service.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/music_player_background_task.dart';
@@ -359,6 +361,13 @@ class _ServerHubScreenState extends State<ServerHubScreen> {
                             if (mounted) setState(() => _enabled = value);
                             if (value) await GetIt.instance<ServerSyncService>().sync();
                           }),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(context.l10n.settingsSync),
+                    subtitle: Text(context.l10n.settingsSyncSubtitle),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => unawaited(Navigator.of(context).pushNamed(SettingsSyncScreen.routeName)),
                   ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,

@@ -208,6 +208,10 @@ class Store:
                     name TEXT NOT NULL, created REAL NOT NULL, expires REAL NOT NULL, downloads INTEGER NOT NULL DEFAULT 0,
                     tags TEXT NOT NULL DEFAULT '');
                 CREATE INDEX IF NOT EXISTS links_owner ON links(owner,expires);
+                CREATE TABLE IF NOT EXISTS vaults(owner TEXT PRIMARY KEY, id TEXT NOT NULL, revision INTEGER NOT NULL,
+                    payload BLOB NOT NULL, updated REAL NOT NULL, files TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS vault_files(owner TEXT NOT NULL, vault TEXT NOT NULL, name TEXT NOT NULL,
+                    payload BLOB NOT NULL, added REAL NOT NULL, PRIMARY KEY(owner,vault,name));
             ''')
             db.execute("UPDATE jobs SET state='queued',message='Resuming after server restart' WHERE state='processing'")
         os.chmod(self.path, 0o600)

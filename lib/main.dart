@@ -7,6 +7,7 @@ import 'package:finamp/services/listening_preferences.dart';
 import 'package:finamp/services/device_sound_profiles.dart';
 import 'package:finamp/services/rolling_reserve_service.dart';
 import 'package:finamp/screens/server_hub_screen.dart';
+import 'package:finamp/screens/settings_sync_screen.dart';
 import 'package:finamp/services/server_sync_service.dart';
 import 'package:finamp/services/deferred_startup_tasks.dart';
 import 'dart:io';
@@ -122,6 +123,7 @@ import 'package:finamp/services/playback_history_service.dart';
 import 'package:finamp/services/playon_service.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/settings_backup_service.dart';
+import 'package:finamp/services/settings_sync_service.dart';
 import 'package:finamp/services/theme_provider.dart';
 import 'package:finamp/services/ui_overlay_setter_observer.dart';
 import 'package:finamp/services/widget_bindings_observer_provider.dart';
@@ -218,6 +220,10 @@ Future<void> main(List<String> args, {bool integrationTesting = false, bool logi
     // Before anything reads a setting, and before the migrations, which bring settings from an older version up to date.
     final restored = await SettingsBackupService.instance.applyPrepared();
     if (restored != null) showRestoreResult(restored);
+    // Changes from the user's other devices, taken over at the same point for the same reason.
+    final synced = await SettingsSyncService.instance.applyWaiting(restored: restored);
+    if (synced != null) showSettingsSyncResult(synced);
+    SettingsSyncService.instance.onWaiting = showSettingsSyncWaiting;
     // Apply the persisted verbose logging preference now that settings exist.
     applyLogLevel();
     _migrateDownloadLocations();
@@ -1207,6 +1213,7 @@ class FinampApp extends ConsumerWidget {
         BugReportsSettingsScreen.routeName: (context) => const BugReportsSettingsScreen(),
         BackupSettingsScreen.routeName: (context) => const BackupSettingsScreen(),
         ServerHubScreen.routeName: (context) => const ServerHubScreen(),
+        SettingsSyncScreen.routeName: (context) => const SettingsSyncScreen(),
         VibeSearchScreen.routeName: (context) => const VibeSearchScreen(),
         InteractionSettingsScreen.routeName: (context) => const InteractionSettingsScreen(),
         TabsSettingsScreen.routeName: (context) => const TabsSettingsScreen(),

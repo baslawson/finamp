@@ -1,4 +1,5 @@
 """Finamp server features, mounted at /hub beside the existing analyzer API."""
+import base64
 import hashlib
 import hmac
 import json
@@ -25,6 +26,7 @@ from hub_party import Parties
 from hub_radio import Radio
 from hub_reports import LARGEST as LARGEST_REPORT, Reports
 from hub_sync import Sync
+from hub_vault import Vaults
 from server_auth import token_problem
 from server_http import HttpPool, ResultCache
 
@@ -66,6 +68,10 @@ class Hub:
     @property
     def sync(self):
         return Sync(self.store)
+
+    @property
+    def vaults(self):
+        return Vaults(self.store)
 
     def start(self):
         self.store
@@ -590,6 +596,11 @@ def create_app(hub):
                 limit = 8 * 1024 * 1024
             elif '/api/reports/' in request.url.path:
                 limit = LARGEST_REPORT
+            elif '/api/vault/files/' in request.url.path:
+                limit = Vaults.LARGEST_FILE
+            elif request.url.path.endswith('/api/vault'):
+                # Base64, and the names of the files.
+                limit = Vaults.LARGEST_SETTINGS * 4 // 3 + 64 * 1024
             else:
                 limit = 256 * 1024
             length = request.headers.get('content-length')
@@ -692,6 +703,42 @@ def create_app(hub):
         sync = hub.sync.read(user.id)
         ids = list(dict.fromkeys([entry['song'] for entry in sync['history']]))
         return [hub.jellyfin.brief(item) for item in hub.jellyfin.items(user.id, ids=ids, limit=100)]
+
+    @app.get('/api/vault')
+    def vault_state(user=Depends(actor)):
+        return hub.vaults.state(user.id)
+
+    @app.get('/api/vault/settings')
+    def read_vault(user=Depends(actor)):
+        vault, revision, payload = hub.vaults.read(user.id)
+        return {'id': vault, 'revision': revision, 'payload': base64.b64encode(payload).decode()}
+
+    @app.put('/api/vault')
+    def write_vault(body: dict = Body(...), user=Depends(actor)):
+        files = body.get('files')
+        if not isinstance(files, list):
+            raise HTTPException(400, 'Invalid files')
+        try:
+            payload = base64.b64decode(body.get('payload'), validate=True)
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'Invalid settings')
+        return hub.vaults.write(user.id, body.get('id'), integer(body.get('base'), 0, 2**53), payload, files)
+
+    @app.delete('/api/vault')
+    def delete_vault(user=Depends(actor)):
+        return hub.vaults.delete(user.id)
+
+    @app.get('/api/vault/files/{vault}')
+    def vault_files(vault: str, user=Depends(actor)):
+        return {'files': hub.vaults.names(user.id, vault)}
+
+    @app.get('/api/vault/files/{vault}/{name}')
+    def read_vault_file(vault: str, name: str, user=Depends(actor)):
+        return {'payload': base64.b64encode(hub.vaults.read_file(user.id, vault, name)).decode()}
+
+    @app.put('/api/vault/files/{vault}/{name}')
+    def write_vault_file(vault: str, name: str, body: bytes = Body(..., media_type='application/octet-stream'), user=Depends(actor)):
+        return hub.vaults.write_file(user.id, vault, name, body)
 
     @app.get('/api/blocked')
     def blocked(user=Depends(actor)):

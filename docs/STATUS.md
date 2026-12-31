@@ -1,4 +1,4 @@
-# Finamp+ status (started 2026-11-09, last updated 2026-12-30)
+# Finamp+ status (started 2026-11-09, last updated 2026-12-31)
 
 Working notes for this fork. This repository is public: no server addresses, account IDs, keys or log contents here.
 
@@ -13,7 +13,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 - **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.110). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,920 tests on 2026-12-31). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 282 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (1,974 tests on 2026-12-31). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -38,6 +38,23 @@ Not done yet:
 - Tugtainer's settings haven't been checked. They're in its main instance, which needs a login. Since 7 November its agent has only listed containers and inspected images, never updated one. With Jellyfin pinned, this only matters for the other containers.
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
+
+## 1.6.111: the same settings on every device (2026-12-31)
+
+Server hub → Sync settings. Off until turned on, with a password entered once on each device. **Needs the analyzer update** (`hub_vault.py`, `/api/vault`); without it the app says the server needs updating.
+
+1. **The hub only stores bytes** (`hub_vault.py`): per account one encrypted settings blob with a revision, and encrypted files. A save names the revision it was merged with, so of two devices saving at once the second merges again. A file nothing names any more goes after a day.
+2. **Encryption** (`settings_vault.dart`): Argon2id and AES-256-GCM. The device keeps the key, not the password. A file's name on the hub is an HMAC, so it says nothing about the file. Another password makes a new vault: other devices then ask for it.
+3. **Merging** (`settings_sync_merge.dart`, no storage or network): per setting, against what this device and the hub last agreed on. Changed on both sides, the newest wins, by the hub's clock, from when the change was first noticed (also offline). The main settings are split by their storage field numbers (`settings_fields.dart`). A field that's new in an app update never wins from another device's choice.
+4. **Taking over** (`settings_sync_service.dart`) only as the app starts, through the backup's own all-or-nothing import (`SettingsBackupService.applyChanges`), as services keep settings in memory. Only joining can be undone, and undo turns the sync off, or the old settings would go to every device.
+5. **New settings sync by themselves.** What must stay on a device has to be listed in `ownPreferences`, `ownPreferencePrefixes` or `ownFields`. A device with an older version of the app stops syncing until it's updated.
+
+Reviews: Codex found 8 problems and an independent agent 9 and 5 suspicions. The most serious ones: what the DJ said lately and the sound settings a Bluetooth profile switches were synced as if chosen by the user, a damaged smart playlists file removed them everywhere, and settings of another account on the device were included. The rechecks found ten smaller gaps, mostly for a start cut short at the wrong moment. All fixed, each with a test. Left as they are:
+- When two devices change the same setting within half a minute, the one that syncs last wins, as a change counts from when it's noticed.
+- Lists such as blocked artists are one setting: changed on two devices before either restarts, only the newest list stays.
+- A new quick action offered in an update (`_addPlusQuickActions`) changes the home layout as if the user did. When adding one, make sure a device that updates late doesn't send its old layout.
+
+Not in it yet: learned skips and listening history, which have to be combined rather than replaced (planned for 1.6.112).
 
 ## 1.6.110: failed taps say so, smart playlists stay whole (2026-12-31)
 

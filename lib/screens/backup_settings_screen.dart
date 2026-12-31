@@ -155,13 +155,7 @@ class _BackupSettingsScreenState extends State<BackupSettingsScreen> {
       false;
 
   Future<void> _restart() async {
-    if (await _service.restart() || !mounted) return;
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) =>
-          PopScope(canPop: false, child: AlertDialog(content: Text(context.l10n.settingsBackupReopen))),
-    );
+    if (mounted) await restartForSettings(context, _service);
   }
 
   @override
@@ -207,6 +201,16 @@ class _BackupSettingsScreenState extends State<BackupSettingsScreen> {
   }
 }
 
+/// Starts the app again, or where it can't do that itself, asks the user to.
+Future<void> restartForSettings(BuildContext context, SettingsBackupService service) async {
+  if (await service.restart() || !context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => PopScope(canPop: false, child: AlertDialog(content: Text(context.l10n.settingsBackupReopen))),
+  );
+}
+
 /// Says how an import went, once the app is up.
 void showRestoreResult(SettingsRestoreResult result) => GlobalSnackbar.message(
   (context) => switch (result) {
@@ -217,15 +221,17 @@ void showRestoreResult(SettingsRestoreResult result) => GlobalSnackbar.message(
   },
 );
 
-/// Asks for a backup's password, twice to [choose] one. Returns null when cancelled.
-Future<String?> showBackupPasswordDialog(BuildContext context, {required bool choose}) => showDialog<String>(
-  context: context,
-  builder: (context) => _PasswordDialog(choose: choose),
-);
+/// Asks for a password, by default a backup's, twice to [choose] one. Returns null when cancelled.
+Future<String?> showBackupPasswordDialog(BuildContext context, {required bool choose, String? title, String? help}) =>
+    showDialog<String>(
+      context: context,
+      builder: (context) => _PasswordDialog(choose: choose, title: title, help: help),
+    );
 
 class _PasswordDialog extends StatefulWidget {
-  const _PasswordDialog({required this.choose});
+  const _PasswordDialog({required this.choose, this.title, this.help});
   final bool choose;
+  final String? title, help;
 
   @override
   State<_PasswordDialog> createState() => _PasswordDialogState();
@@ -250,7 +256,10 @@ class _PasswordDialogState extends State<_PasswordDialog> {
   Widget build(BuildContext context) {
     const minimum = SettingsBackupService.minimumPasswordLength;
     return AlertDialog(
-      title: Text(widget.choose ? context.l10n.settingsBackupChoosePassword : context.l10n.settingsBackupEnterPassword),
+      title: Text(
+        widget.title ??
+            (widget.choose ? context.l10n.settingsBackupChoosePassword : context.l10n.settingsBackupEnterPassword),
+      ),
       content: SingleChildScrollView(
         child: Form(
           key: _form,
@@ -260,7 +269,7 @@ class _PasswordDialogState extends State<_PasswordDialog> {
               if (widget.choose)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(context.l10n.settingsBackupChoosePasswordHelp),
+                  child: Text(widget.help ?? context.l10n.settingsBackupChoosePasswordHelp),
                 ),
               TextFormField(
                 key: const ValueKey("backupPassword"),
