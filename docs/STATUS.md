@@ -5,7 +5,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 ## Where things are
 
 - Branch `library-search`, pushed to the `fork` remote (`baslawson/finamp`). `origin` is upstream `jmshrv/finamp`.
-- Latest release: **1.6.113**: fixes for the radio, sleep timer, downloads and sorting. Before it, 1.6.112 (`4636a3a9`): listening history of all devices together.
+- Latest release: **1.6.113** (`427668a4`), built on `ef843641`: fixes for the radio, sleep timer, downloads and sorting. Before it, 1.6.112 (`4636a3a9`): listening history of all devices together.
 - Release steps:
   1. Commit the change. Its message body becomes the release notes, so write it for users.
   2. Commit the `pubspec.yaml` version bump as `Release X.Y.Z`, directly after it.
