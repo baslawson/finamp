@@ -24,7 +24,11 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
     companion object {
         private const val PREFS = "now_playing_widget"
 
+        /** Whether the player said something since the app started. Otherwise nothing plays, whatever was saved. */
+        private var heard = false
+
         fun update(context: Context, title: String?, artist: String?, playing: Boolean) {
+            heard = true
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString("title", title)
                 .putString("artist", artist)
@@ -39,7 +43,7 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
 
         private fun buildViews(context: Context): RemoteViews {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val playing = prefs.getBoolean("playing", false)
+            val playing = heard && prefs.getBoolean("playing", false)
             return RemoteViews(context.packageName, R.layout.now_playing_widget).apply {
                 setTextViewText(R.id.widget_title, prefs.getString("title", null) ?: context.getString(R.string.app_name))
                 setTextViewText(R.id.widget_artist, prefs.getString("artist", null) ?: "")

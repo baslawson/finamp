@@ -234,7 +234,10 @@ class TrackListTile extends ConsumerWidget {
               _ => musicScreen.source.name,
             },
             item: item,
-            id: "allTracks-${item.id}",
+            // By which its "Playing from" finds the Home row.
+            id: musicScreen.source.type == QueueItemSourceType.homeScreenSection
+                ? musicScreen.source.id
+                : "allTracks-${item.id}",
           ),
           sortConfig: musicScreen.sortConfig,
         );

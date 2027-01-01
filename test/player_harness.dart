@@ -47,6 +47,9 @@ class Paths extends PathProviderPlatform {
 class Native {
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final loads = <(int, int)>[]; // index, position ms
+
+  /// What's asked of all players together.
+  final calls = <MethodCall>[];
   bool offline = false;
 
   /// Songs that fail to load, and how.
@@ -60,6 +63,7 @@ class Native {
   void install() {
     messenger.setMockMethodCallHandler(const MethodChannel('com.ryanheise.just_audio.methods'), (call) async {
       final args = call.arguments as Map<Object?, Object?>? ?? {};
+      calls.add(call);
       if (call.method == 'init') {
         await Future<void>.delayed(init);
         final id = args['id']! as String;
@@ -191,6 +195,11 @@ class Queue extends Fake implements QueueService {
   Future<void> Function() reload = () async {};
   @override
   Future<void> reloadQueue({bool archiveQueue = false}) => reload();
+
+  /// Loads the saved queue, which may fail.
+  Future<bool> Function() restore = () async => false;
+  @override
+  Future<bool> ensureQueueLoaded({bool Function()? stillWanted}) => restore();
   @override
   FinampQueueItem? getCurrentTrack() => player().sequenceState.currentSource?.tag as FinampQueueItem?;
   @override

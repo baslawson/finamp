@@ -101,7 +101,7 @@ Future<void> maybeAddRadioTracks() async {
     final queueId = queueService.getQueue().id;
     final generation = _radioGeneration;
     var state = _radioCacheStateStream.value!;
-    final preferences = await RadioPreferencesStore.load();
+    final preferences = await RadioPreferencesStore.forStation(queueService.getQueue().source.djStationId);
     bool current() =>
         generation == _radioGeneration &&
         queueService.getQueue().id == queueId &&
@@ -256,6 +256,7 @@ Future<void> startRadioPlayback(BaseItemDto source) async {
 Future<({RadioMode radioMode, List<BaseItemDto> tracks})> generateRadioPreview(
   BaseItemDto source, {
   RadioMode? radioMode,
+  RadioPreferences? tuning,
 }) async {
   final selectedRadioMode = radioMode ?? FinampSettingsHelper.finampSettings.radioMode;
   final radioTracksNeededForInitialQueue = _radioTracksNeededForInitialQueue(selectedRadioMode);
@@ -272,6 +273,8 @@ Future<({RadioMode radioMode, List<BaseItemDto> tracks})> generateRadioPreview(
       overrideSeedItem: source,
       forNewQueue: true,
       radioMode: selectedRadioMode,
+      // Not as the station playing now.
+      tuning: tuning ?? await RadioPreferencesStore.load(),
       isCurrent: () => request == _radioRequests,
     );
   } catch (e) {
@@ -310,7 +313,7 @@ Future<void> startRadioPlaybackWithTracks(
   };
   final request = _radioRequests;
   final queueService = GetIt.instance<QueueService>();
-  final preferences = await RadioPreferencesStore.load();
+  final preferences = await RadioPreferencesStore.forStation(stationId);
   await PlayedRecently.ensureLoaded();
   // The listener started something else meanwhile.
   if (request != _radioRequests) return;
@@ -561,6 +564,7 @@ Future<List<BaseItemDto>> generateRadioTracks(
   List<BaseItemDto> cachedTracks = const [],
   bool forNewQueue = false,
   RadioMode? radioMode,
+  RadioPreferences? tuning,
   bool Function()? isCurrent,
 }) async {
   final selectedRadioMode = radioMode ?? FinampSettingsHelper.finampSettings.radioMode;
@@ -570,7 +574,7 @@ Future<List<BaseItemDto>> generateRadioTracks(
   final queueService = GetIt.instance<QueueService>();
   final providers = GetIt.instance<ProviderContainer>();
   final currentQueue = queueService.getQueue();
-  final preferences = await RadioPreferencesStore.load();
+  final preferences = tuning ?? await RadioPreferencesStore.forStation(currentQueue.source.djStationId);
   List<BaseItemDto> tracksOut = [];
 
   assert(
@@ -686,6 +690,7 @@ Future<List<BaseItemDto>> generateRadioTracks(
       maxAttempts: 10,
       // Keep upcoming songs and recent playback out of regular refills.
       disableDuplicateFiltering: forNewQueue,
+      tuning: preferences,
       isCurrent: isCurrent,
     );
   }
@@ -984,14 +989,14 @@ Future<List<BaseItemDto>> _getSimilarTracks({
   bool disableDuplicateFiltering = false,
   BaseItemDto? previous,
   BaseItemDto? fallbackReferenceItem,
-  RadioPreferences? tuning,
+  required RadioPreferences tuning,
   bool Function()? isCurrent,
 }) async {
   if (FinampSettingsHelper.finampSettings.isOffline) return [];
   final api = GetIt.instance<JellyfinApiHelper>();
   final queue = GetIt.instance<QueueService>().getQueue();
   final mode = FinampSettingsHelper.finampSettings.radioMode;
-  final preferences = tuning ?? await RadioPreferencesStore.load();
+  final preferences = tuning;
   await PlayedRecently.ensureLoaded();
   final attempts = min(4, maxAttempts);
   final linking = <BaseItemDto>[];

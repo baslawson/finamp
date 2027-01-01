@@ -87,6 +87,7 @@ class MusicAlarmService : Service() {
          * take the sound along.
          */
         private fun notification(context: Context, id: Int, at: Long, opens: Boolean): Notification {
+            val canOpen = opens && MusicAlarm.isUnlocked(context)
             val open = MusicAlarm.openIntent(context, id, at)
             val stop = MusicAlarm.stopIntent(context, id, at)
             return builder(context)
@@ -95,7 +96,7 @@ class MusicAlarmService : Service() {
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setContentIntent(open)
-                .setFullScreenIntent(if (opens) open else null, true)
+                .setFullScreenIntent(if (canOpen) open else null, true)
                 .setOngoing(true)
                 // Android 14 lets it be swiped away all the same, and then there'd be no way left to stop it.
                 .setDeleteIntent(stop)
@@ -112,6 +113,7 @@ class MusicAlarmService : Service() {
 
         /** Whether Android will open the app by itself. */
         private fun opensByItself(context: Context): Boolean {
+            if (!MusicAlarm.isUnlocked(context)) return false
             val notifications = context.getSystemService(NotificationManager::class.java)
             if (!notifications.areNotificationsEnabled()) return false
             if (Build.VERSION.SDK_INT >= 34 && !notifications.canUseFullScreenIntent()) return false

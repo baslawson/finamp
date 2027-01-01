@@ -2,6 +2,8 @@
 <full-backup-content>
     <!-- Include sharedprefs for background_downloader settings -->
     <include domain="sharedpref" path="."/>
+    <!-- The alarms, which a locked phone can read -->
+    <include domain="device_sharedpref" path="finamp_plus_alarm.xml"/>
     <!-- Include main documents diretory with all our databases -->
     <include domain="root" path="app_flutter/"/>
     <!-- Exclude legacy documents download location -->

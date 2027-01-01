@@ -87,11 +87,20 @@ class _Server extends Fake implements JellyfinApiHelper {
     int? limit,
   }) {
     asked++;
+    this.sortBy = sortBy;
+    if (drawn case final pages?) {
+      final items = pages.isEmpty ? <BaseItemDto>[] : pages.removeAt(0).take(limit ?? 1000).toList();
+      return _answer(() => QueryResult_BaseItemDto(items: items, totalRecordCount: albums.length, startIndex: 0));
+    }
     return _answer(() {
       final items = albums.skip(startIndex ?? 0).take(limit ?? 1000).toList();
       return QueryResult_BaseItemDto(items: items, totalRecordCount: albums.length, startIndex: startIndex ?? 0);
     });
   }
+
+  /// What each page of a random order has, as it's drawn.
+  List<List<BaseItemDto>>? drawn;
+  String? sortBy;
 
   /// The type of an item asked for by its id.
   String type = 'Audio';
@@ -129,6 +138,11 @@ class _Server extends Fake implements JellyfinApiHelper {
     asked++;
     return _answer(() => List.of(albums));
   }
+}
+
+class _Users extends Fake implements FinampUserHelper {
+  @override
+  FinampUser? get currentUser => _userOf('me');
 }
 
 class _NoDownloads extends Fake implements DownloadsService {
@@ -676,4 +690,68 @@ void main() {
       expect(container.read(homeItemProvider(song)), isNull);
     });
   });
+
+  test('a random order shows nothing twice, and ends once a page has nothing new', () async {
+    await start();
+    final all = [for (var i = 0; i < 150; i++) _album('$i')];
+    server.drawn = [all.sublist(0, 100), all.sublist(50), all.sublist(20, 120), all];
+    container.listen(random, (_, _) {});
+    final pages = container.read(random.notifier);
+    for (final (shown, more) in [(100, true), (150, true), (150, false)]) {
+      pages.newPage();
+      await pumpEventQueue();
+      expect(names(random), hasLength(shown));
+      expect(names(random)!.toSet(), hasLength(shown));
+      expect(container.read(random).hasNextPage, more);
+    }
+    server.drawn = null;
+  });
+
+  test('some songs of a genre are drawn from all of it', () async {
+    await start();
+    GetIt.instance.registerSingleton<FinampUserHelper>(_Users());
+    final genre = Genre<Track>(
+      BaseItemDto(id: const BaseItemId('disco'), name: 'Disco', type: 'MusicGenre'),
+      sortConfig: ResolvedSortConfig.defaultSort,
+      type: GenreChildType.tracks,
+      library: currentLibraryPlaceholder,
+    );
+    final shuffled = toShuffle(genre);
+    container.listen(getPlayableSliceProvider(item: shuffled, startingOffset: 0), (_, _) {});
+    await container.read(getPlayableSliceProvider(item: shuffled, startingOffset: 0).future);
+    expect(server.sortBy, 'Random');
+    expect((shuffled as Genre).getMusicScreenRequest().sortConfig.genreFilter?.id, genre.item.id);
+    // Anything else plays as it's shown.
+    final album = Album.fromItem(_album('x'));
+    expect(toShuffle(album), same(album));
+  });
+
+  for (final count in [7, 19, 20, 25]) {
+    test('a row of $count genres plays all of them, each its share', () async {
+      await start();
+      GetIt.instance.registerSingleton<FinampUserHelper>(_Users());
+      final row = MusicScreenPlayable(
+        tab: ContentType.genres,
+        library: currentLibraryPlaceholder,
+        source: QueueItemSource.rawId(
+          type: QueueItemSourceType.homeScreenSection,
+          name: const QueueItemSourceName(type: QueueItemSourceNameType.preTranslated, pretranslatedName: 'Genres'),
+          id: 'genres',
+        ),
+        sortConfig: ResolvedSortConfig.defaultSort,
+      );
+      BaseItemDto song(int genre, int i) =>
+          BaseItemDto(id: BaseItemId('$genre-$i'), name: 'Song', type: 'Audio', artists: ['$genre']);
+      server.drawn = [
+        [for (var i = 0; i < count; i++) BaseItemDto(id: BaseItemId('genre$i'), name: 'Genre $i', type: 'MusicGenre')],
+        for (var genre = 0; genre < count; genre++) [for (var i = 0; i < 400; i++) song(genre, i)],
+      ];
+      final provider = getPlayableSliceProvider(item: row as FinampPlayable, startingOffset: 0);
+      container.listen(provider, (_, _) {});
+      final played = (await (await container.read(provider.future)).resolve()).items;
+      expect(played.map((song) => song.artists!.single).toSet(), hasLength(count));
+      expect(played.length, inInclusiveRange(200, 300));
+      server.drawn = null;
+    });
+  }
 }

@@ -351,8 +351,9 @@ class MainActivity : AudioServiceActivity() {
             return
         }
         lifecycleScope.launch {
-            kotlinx.coroutines.delay(seconds * 1000L)
             try {
+                // Within this, as closing the app ends it here: the microphone mustn't stay on.
+                kotlinx.coroutines.delay(seconds * 1000L)
                 recorder.stop()
                 result.success(file.absolutePath)
             } catch (e: Exception) {

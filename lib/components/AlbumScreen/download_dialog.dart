@@ -299,13 +299,7 @@ class _DownloadDialogState extends ConsumerState<DownloadDialog> {
               : () async {
                   Navigator.of(context).pop();
                   final downloadsService = GetIt.instance<DownloadsService>();
-                  var profile =
-                      (widget.needsTranscode
-                          ? transcode
-                          : FinampSettingsHelper.finampSettings.shouldTranscodeDownloads ==
-                                TranscodeDownloadsSetting.always)
-                      ? transcodeProfile
-                      : originalProfile;
+                  var profile = (showTranscodeToggle && transcode) ? transcodeProfile : originalProfile;
                   profile.downloadLocationId = selectedDownloadLocation?.id ?? widget.downloadLocationId;
 
                   // We've selected to download, so lets set this as the default for next time

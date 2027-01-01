@@ -84,7 +84,8 @@ class DataSourceService {
           }
           if (queueInfo.undownloadedTracks > 0) {
             if (FinampSettingsHelper.finampSettings.autoReloadQueue) {
-              await queueService.reloadQueue();
+              // Offline it's left with the downloaded songs only.
+              await queueService.reloadQueue(archiveQueue: event == SourceChangeType.toOffline);
             } else {
               GlobalSnackbar.message(
                 (context) {

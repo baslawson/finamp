@@ -164,6 +164,8 @@ class PagedContent extends _$PagedContent {
     );
     bool reloading = false;
     bool showingSaved = false;
+    // The server draws every page of a random order anew, so they have songs in common.
+    final drawn = !from.offline && musicRequest.sortConfig.sortBy == SortBy.random ? <BaseItemId>{} : null;
     int offset = 0;
     for (int i = 0; i < _pageSizes.length; i++) {
       final provider = loadHomeSectionItemsProvider(request: musicRequest, startIndex: offset, limit: _pageSizes[i]);
@@ -175,9 +177,13 @@ class PagedContent extends _$PagedContent {
 
       if (page is AsyncData) {
         if (page.value != null) {
-          pages.add(page.value!.map((x) => FinampPlayableDto.fromItem(x)).toList());
+          final items = [
+            for (final item in page.value!)
+              if (drawn?.add(item.id) ?? true) FinampPlayableDto.fromItem(item),
+          ];
+          pages.add(items);
           keys.add(offset);
-          if (page.value!.length < _pageSizes[i]) {
+          if (page.value!.length < _pageSizes[i] || (drawn != null && items.isEmpty)) {
             hasNextPage = false;
           }
         }

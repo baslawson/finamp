@@ -34,7 +34,16 @@ import 'new_page_progress_indicator.dart';
 final musicScreenRefreshStream = StreamController<void>.broadcast();
 
 class MusicScreenTabView extends ConsumerStatefulWidget {
-  const MusicScreenTabView({super.key, required this.displayable, this.refresh, this.allowTrackGestures = false});
+  const MusicScreenTabView({
+    super.key,
+    required this.displayable,
+    required this.onResetFilters,
+    this.refresh,
+    this.allowTrackGestures = false,
+  });
+
+  /// Clears this list's filters and search.
+  final VoidCallback onResetFilters;
 
   // TODO does it even make sense to allow things this generic?  How much simplification would going from this to
   // moving everythign that isn't an actual music screen back out of here?
@@ -272,10 +281,7 @@ class _MusicScreenTabViewState extends ConsumerState<MusicScreenTabView>
               CTAMedium(
                 icon: TablerIcons.filter_x,
                 text: AppLocalizations.of(context)!.resetFiltersButton,
-                onPressed: () {
-                  FinampSetters.setOnlyShowFavorites(DefaultSettings.onlyShowFavorites);
-                  FinampSetters.setOnlyShowFullyDownloaded(DefaultSettings.onlyShowFullyDownloaded);
-                },
+                onPressed: widget.onResetFilters,
               ),
             ],
           ],

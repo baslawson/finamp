@@ -977,7 +977,7 @@ class CarPlayHelper {
   }) async {
     var slice = await providerRef.read(
       getPlayableSliceProvider(
-        item: playable,
+        item: shuffled ? toShuffle(playable) : playable,
         startingOffset: shuffled ? 0 : index,
         chosen: shuffled ? null : chosen,
       ).future,

@@ -31,6 +31,7 @@ import 'finamp_settings_helper.dart';
 import 'finamp_user_helper.dart';
 import 'package:finamp/services/genre_editor.dart';
 import 'package:finamp/services/network_status.dart';
+import 'package:finamp/services/settings_sync_service.dart';
 import 'jellyfin_api.dart' as jellyfin_api;
 
 class JellyfinApiHelper {
@@ -1153,6 +1154,13 @@ class JellyfinApiHelper {
   /// Removes the current user from the DB and revokes the token on Jellyfin
   Future<void> logoutCurrentUser() async {
     Response<dynamic>? response;
+
+    try {
+      // Only reads and writes here, but it can be waiting for a sync.
+      await SettingsSyncService.instance.leaving().timeout(const Duration(seconds: 3));
+    } catch (e) {
+      _jellyfinApiHelperLogger.warning("Couldn't note whose the logins on this device are", e);
+    }
 
     // We put this in a try-catch loop that basically ignores errors so that the
     // user can still log out during scenarios like wrong IP, no internet etc.

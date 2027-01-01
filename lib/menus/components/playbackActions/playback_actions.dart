@@ -430,7 +430,7 @@ class ShufflePlaybackAction extends ConsumerWidget {
         }
 
         await queueService.startSlicePlayback(
-          (await ref.watch(getPlayableSliceProvider(item: item, startingOffset: 0).future)).shuffle(),
+          (await ref.watch(getPlayableSliceProvider(item: toShuffle(item), startingOffset: 0).future)).shuffle(),
         );
       },
       iconColor: Theme.of(context).textTheme.bodyMedium?.color ?? Colors.white,
@@ -473,7 +473,7 @@ class ShuffleNextPlaybackAction extends ConsumerWidget {
         }
 
         await queueService.addNext(
-          (await ref.watch(getPlayableSliceProvider(item: item, startingOffset: 0).future)).shuffle(),
+          (await ref.watch(getPlayableSliceProvider(item: toShuffle(item), startingOffset: 0).future)).shuffle(),
         );
 
         GlobalSnackbar.message((scaffold) => AppLocalizations.of(scaffold)!.confirmShuffleNext, isConfirmation: true);
@@ -518,7 +518,7 @@ class ShuffleToNextUpPlaybackAction extends ConsumerWidget {
         }
 
         await queueService.addToNextUp(
-          (await ref.watch(getPlayableSliceProvider(item: item, startingOffset: 0).future)).shuffle(),
+          (await ref.watch(getPlayableSliceProvider(item: toShuffle(item), startingOffset: 0).future)).shuffle(),
         );
 
         GlobalSnackbar.message(
@@ -566,7 +566,7 @@ class ShuffleToQueuePlaybackAction extends ConsumerWidget {
         }
 
         await queueService.addToQueue(
-          (await ref.watch(getPlayableSliceProvider(item: item, startingOffset: 0).future)).shuffle(),
+          (await ref.watch(getPlayableSliceProvider(item: toShuffle(item), startingOffset: 0).future)).shuffle(),
         );
 
         GlobalSnackbar.message(

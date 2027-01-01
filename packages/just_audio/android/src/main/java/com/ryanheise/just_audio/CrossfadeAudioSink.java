@@ -19,6 +19,7 @@ public class CrossfadeAudioSink extends ForwardingAudioSink {
     private boolean discontinuity;
     private long boundaryTimeUs = C.TIME_UNSET;
     private boolean mixedBoundary;
+    private boolean handledSinceFlush;
     private final CrossfadeClock clock = new CrossfadeClock();
     private Format inputFormat;
     private ByteBuffer carrier, carrierStorage, pendingReal, offeredReal;
@@ -133,12 +134,17 @@ public class CrossfadeAudioSink extends ForwardingAudioSink {
             discontinuity = false;
             boundaryTimeUs = presentationTimeUs;
             boundaryShiftUs = adjustmentUs();
+            // Right after a flush it's where the player jumped to or started, not the song after this one.
+            if (handledSinceFlush) NormalizationSettings.startNext(playerId);
             mixedBoundary = CrossfadeBridge.markBoundary(playerId);
         }
         // Account inserted and bypassed INPUT frames in Media3's consistency
         // check. The bridge separately retains the original song frame order.
         boolean handled = super.handleBuffer(buffer, presentationTimeUs + adjustmentUs(), encodedAccessUnitCount);
-        if (handled) pendingReal = offeredReal = null;
+        if (handled) {
+            pendingReal = offeredReal = null;
+            handledSinceFlush = true;
+        }
         if (boundaryTimeUs != C.TIME_UNSET) {
             long frames = mixedBoundary ? CrossfadeBridge.boundaryOffsetFrames(playerId) : 0;
             int sampleRate = mixedBoundary ? CrossfadeBridge.mainSampleRate() : 1;
@@ -179,6 +185,7 @@ public class CrossfadeAudioSink extends ForwardingAudioSink {
         discontinuity = false;
         CrossfadeBridge.onSinkFlush(playerId);
         timing.flush();
+        forgetAhead();
         super.flush();
     }
 
@@ -190,6 +197,13 @@ public class CrossfadeAudioSink extends ForwardingAudioSink {
         boundaryTimeUs = C.TIME_UNSET;
         discontinuity = false;
         timing.flush();
+        forgetAhead();
         super.reset();
+    }
+
+    /** Before the processors are flushed: they start with the gain as it is then. */
+    private void forgetAhead() {
+        handledSinceFlush = false;
+        NormalizationSettings.onFlush(playerId);
     }
 }

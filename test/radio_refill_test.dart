@@ -560,7 +560,8 @@ void main() {
     await PartyService.stop();
     settings.radioEnabled = false;
     radio.invalidateRadioCache();
-    await settle();
+    // A refill put off until the one before it was done still reads the settings.
+    await Future<void>.delayed(const Duration(milliseconds: 30));
     subscription.close();
     providers.dispose();
     await GetIt.instance<MusicPlayerBackgroundTask>().mediaItem.close();
@@ -1038,6 +1039,59 @@ void main() {
     await tester.pumpAndSettle();
     expect((await RadioPreferencesStore.stations()).single.name, 'My station');
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test("a new Radio is tuned as Radio is, not as the station playing", () async {
+    await RadioPreferencesStore.save(const RadioPreferences(excludedArtists: ['artist1', 'artist2', 'artist3']));
+    queue.info.source = QueueItemSource.fromBaseItem(
+      _seed,
+      type: QueueItemSourceType.radio,
+      djStationId: 'station',
+    );
+    await RadioPreferencesStore.saveForStation('station', const RadioPreferences(excludedArtists: ['artist0']));
+    final preview = await radio.generateRadioPreview(_seed, radioMode: RadioMode.similar);
+    expect(preview.tracks.skip(1).expand((song) => song.artists!).toSet(), {'Artist 0'});
+  });
+
+  testWidgets("a station's tuning is its own while it plays, and Radio's stays", (tester) async {
+    settings.radioEnabled = false;
+    await RadioPreferencesStore.save(const RadioPreferences(discovery: 20));
+    await RadioPreferencesStore.writeStations([
+      RadioPreferencesStore.station('Mine', _seed, RadioMode.similar, const RadioPreferences(discovery: 70)),
+    ]);
+    final id = (await RadioPreferencesStore.stations()).single.id;
+    await showScreen(tester, const RadioControlsScreen());
+    await tester.scrollUntilVisible(find.byType(Slider), 250);
+    double shown() => tester.widget<Slider>(find.byType(Slider)).value;
+    expect(shown(), 20);
+
+    await tester.scrollUntilVisible(find.text('Mine'), 250);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Mine'));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pumpAndSettle();
+    expect(queue.info.source.djStationId, id);
+    expect((await RadioPreferencesStore.load()).discovery, 20, reason: "which goes to the user's other devices");
+    await tester.scrollUntilVisible(find.byType(Slider), -250);
+    expect(shown(), 70);
+
+    settings.radioEnabled = false;
+    tester.widget<Slider>(find.byType(Slider)).onChanged!(85);
+    await tester.pump();
+    await tester.scrollUntilVisible(find.text('Save and update Radio'), 250);
+    await tester.tap(find.text('Save and update Radio'));
+    await tester.pumpAndSettle();
+    expect((await RadioPreferencesStore.forStation(id)).discovery, 85);
+    expect((await RadioPreferencesStore.load()).discovery, 20);
+
+    // Something else plays.
+    queue.info.source = _source();
+    queue.stream.add(queue.info);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.byType(Slider), -250);
+    expect(shown(), 20);
     await tester.pumpWidget(const SizedBox());
   });
 

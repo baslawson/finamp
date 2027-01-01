@@ -55,11 +55,12 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
     if (widget.genreFilter != null) {
       sortAndFilterController.updateGenreFilter(widget.genreFilter);
     }
-    _listener = musicScreenRefreshStream.stream.listen((_) {
-      setState(() {});
-    });
+    _listener = musicScreenRefreshStream.stream.listen((_) => _refresh());
     super.initState();
   }
+
+  /// Fetches the songs again, showing the ones from before until they're there.
+  void _refresh() => ref.invalidate(getAlbumOrPlaylistTracksProvider(widget.parent));
 
   @override
   void dispose() {
@@ -85,16 +86,7 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
     final displayChildren = allTracks ?? [];
     final queueChildren = playableTracks ?? [];
 
-    void onDelete(BaseItemDto item) {
-      // This is pretty inefficient (has to search through whole list) but
-      // TracksSliverList gets passed some weird split version of children to
-      // handle multi-disc albums and it's 00:35 so I can't be bothered to get
-      // it to return an index
-      setState(() {
-        queueChildren.removeWhere((element) => element.id == item.id);
-        displayChildren.removeWhere((element) => element.id == item.id);
-      });
-    }
+    void onDelete(BaseItemDto item) => _refresh();
 
     List<List<BaseItemDto>> childrenPerDisc = [];
     // if not in playlist, try splitting up tracks by disc numbers

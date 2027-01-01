@@ -230,7 +230,9 @@ class HomeScreenSection extends ConsumerWidget {
                 final playable = sectionDisplayable as FinampPlayable;
                 // TODO better shuffling?  need to think about shuffle all versus shuffle first
                 await queueService.startSlicePlayback(
-                  (await ref.read(getPlayableSliceProvider(item: playable, startingOffset: 0).future)).shuffle(),
+                  (await ref.read(
+                    getPlayableSliceProvider(item: toShuffle(playable), startingOffset: 0).future,
+                  )).shuffle(),
                 );
               },
               label: context.l10n.shuffleButtonLabel,

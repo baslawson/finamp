@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -13,6 +14,7 @@ import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.UserManager
 import android.util.Log
 import androidx.core.net.toUri
 import org.json.JSONArray
@@ -76,7 +78,27 @@ object MusicAlarm {
             if (enabled) AlarmTimes.next(hour, minute, days, if (skipping) skipDay else 0, now) else null
     }
 
-    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    /** Whether the alarms were moved to where a locked phone can read them, see [prefs]. */
+    private var moved = false
+
+    /** Whether the phone was unlocked since it started: before that the app can't open, and nearly nothing be read. */
+    fun isUnlocked(context: Context) = context.getSystemService(UserManager::class.java).isUserUnlocked
+
+    /**
+     * Kept where they can be read before the phone is unlocked for the first time: it may restart at night, for an
+     * update, and the alarm has to ring all the same. Before 1.6.118 they were with everything else.
+     */
+    private fun prefs(context: Context): SharedPreferences {
+        val open = context.createDeviceProtectedStorageContext()
+        if (!moved && isUnlocked(context)) {
+            moved = open.moveSharedPreferencesFrom(context, PREFS)
+            if (!moved) {
+                Log.e(TAG, "Couldn't move the alarms")
+                return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            }
+        }
+        return open.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    }
 
     fun alarms(context: Context): List<Alarm> {
         val prefs = prefs(context)
@@ -361,9 +383,12 @@ object MusicAlarm {
             .setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
-        for (type in listOf(RingtoneManager.TYPE_ALARM, RingtoneManager.TYPE_RINGTONE, RingtoneManager.TYPE_NOTIFICATION)) {
-            val uri = RingtoneManager.getActualDefaultRingtoneUri(context, type) ?: RingtoneManager.getDefaultUri(type)
-                ?: continue
+        val types = listOf(RingtoneManager.TYPE_ALARM, RingtoneManager.TYPE_RINGTONE, RingtoneManager.TYPE_NOTIFICATION)
+        // The second is the one Android keeps a copy of, for a phone that wasn't unlocked yet.
+        val sounds = types.flatMap {
+            listOf(RingtoneManager.getActualDefaultRingtoneUri(context, it), RingtoneManager.getDefaultUri(it))
+        }
+        for (uri in sounds.filterNotNull()) {
             val player = MediaPlayer()
             try {
                 player.setAudioAttributes(attributes)

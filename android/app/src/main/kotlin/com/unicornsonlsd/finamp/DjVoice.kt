@@ -8,21 +8,28 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** Renders the DJ's lines with the system text-to-speech engine, for when no AI voice is available. */
 class DjVoice(private val context: Context) {
     private var tts: TextToSpeech? = null
     private var ready = false
     private val waiting = mutableListOf<() -> Unit>()
-    private val pending = mutableMapOf<String, Pair<MethodChannel.Result, String>>()
+    /** The engine answers on a thread of its own. */
+    private val pending = ConcurrentHashMap<String, Pair<MethodChannel.Result, String>>()
 
     private fun withEngine(action: () -> Unit) {
         if (ready) return action()
         waiting.add(action)
         if (tts != null) return
-        tts = TextToSpeech(context.applicationContext) { status ->
+        var failed = false
+        val engine = TextToSpeech(context.applicationContext) { status ->
             ready = status == TextToSpeech.SUCCESS
-            if (ready) {
+            if (!ready) {
+                // The next line tries again.
+                failed = true
+                shutdown()
+            } else {
                 tts!!.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String) {}
 
@@ -40,6 +47,8 @@ class DjVoice(private val context: Context) {
             waiting.clear()
             actions.forEach { it() }
         }
+        // It can fail before this, while it's being made.
+        if (failed) engine.shutdown() else tts = engine
     }
 
     private fun post(action: () -> Unit) = android.os.Handler(context.mainLooper).post(action)
@@ -57,8 +66,8 @@ class DjVoice(private val context: Context) {
             pending[id] = result to path
             val status = engine.synthesizeToFile(text, Bundle(), File(path), id)
             if (status != TextToSpeech.SUCCESS) {
-                pending.remove(id)
-                result.success(null)
+                // The engine is gone, for example updated meanwhile. The next line starts it again.
+                shutdown()
             }
         }
     }
@@ -67,5 +76,6 @@ class DjVoice(private val context: Context) {
         tts?.shutdown()
         tts = null
         ready = false
+        for (id in pending.keys.toList()) pending.remove(id)?.let { (result, _) -> result.success(null) }
     }
 }

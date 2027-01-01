@@ -238,6 +238,30 @@ class RadioPreferencesStore {
 
   static Future<void> save(RadioPreferences preferences) =>
       SharedPreferencesAsync().setString('radio.preferences.$scope', jsonEncode(preferences.toJson()));
+
+  /// How the queue of [stationId] is tuned: as the station was saved, or as changed since it was started here. Without
+  /// a station, as Radio is.
+  static Future<RadioPreferences> forStation(String? stationId) async {
+    if (stationId == null) return load();
+    try {
+      final raw = await SharedPreferencesAsync().getString('radio.playing.$scope');
+      final playing = raw == null ? null : jsonDecode(raw) as Map;
+      if (playing?['station'] == stationId) {
+        return RadioPreferences.fromJson(Map<String, dynamic>.from(playing!['preferences'] as Map));
+      }
+    } catch (_) {
+      /* As it was saved, then. */
+    }
+    for (final station in await stations()) {
+      if (station.id == stationId) return station.preferences;
+    }
+    return load();
+  }
+
+  /// Tunes only the queue playing [stationId]: Radio's own tuning goes to the user's other devices.
+  static Future<void> saveForStation(String stationId, RadioPreferences preferences) => SharedPreferencesAsync()
+      .setString('radio.playing.$scope', jsonEncode({'station': stationId, 'preferences': preferences.toJson()}));
+
   static Future<List<RadioStation>> stations() async {
     final raw = await SharedPreferencesAsync().getString('radio.stations.$scope');
     final result = <RadioStation>[];

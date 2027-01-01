@@ -72,8 +72,19 @@ class _Downloads extends Fake implements DownloadsService {
 class _Server extends Fake implements JellyfinApiHelper {}
 
 class _User extends Fake implements FinampUserHelper {
+  String? id;
   @override
-  FinampUser? get currentUser => null;
+  FinampUser? get currentUser => id == null
+      ? null
+      : FinampUser(
+          id: id!,
+          publicAddress: '',
+          localAddress: '',
+          preferLocalNetwork: false,
+          isLocal: false,
+          accessToken: '',
+          serverId: '',
+        );
 }
 
 class _History extends Fake implements PlaybackHistoryService {
@@ -214,6 +225,19 @@ class _Player extends Fake implements MusicPlayerBackgroundTask {
     if (index >= end) index -= end - start;
     betweenRemovals?.call();
     betweenRemovals = null;
+  }
+
+  @override
+  Future<bool> insertFinampQueueItems(
+    int index,
+    List<FinampQueueItem> queueItems, {
+    bool Function()? isCurrent,
+  }) async {
+    order.insert(index, queueItems.length);
+    sources.insertAll(index, [
+      for (final item in queueItems) AudioSource.uri(Uri.parse('file:///unused/${item.id}'), tag: item),
+    ]);
+    return true;
   }
 
   void Function()? betweenRemovals;
@@ -1561,4 +1585,123 @@ void main() {
       });
     },
   );
+
+  test('clearing Next Up takes out the songs in it, and no others, after they were moved while shuffled', () async {
+    await exercise((queue, player) async {
+      await queue.setPlaybackOrder(FinampPlaybackOrder.shuffled);
+      final added = [
+        for (final id in ['ad' * 16, 'ae' * 16])
+          BaseItemDto(id: BaseItemId(id), name: id, type: 'Audio', artists: [id]),
+      ];
+      for (final song in added) {
+        (GetIt.instance<DownloadsService>() as _Downloads).downloaded[song.id] = DownloadStub.fromItem(
+          type: DownloadItemType.track,
+          item: song,
+        ).asItem(null);
+      }
+      await queue.addToNextUp(
+        BasePlayableSlice(
+          items: added,
+          startingIndex: 0,
+          source: QueueItemSource.fromBaseItem(added.first),
+          shuffleState: SliceShuffleState.linear,
+        ),
+      );
+      await queue.reorderByOffset(2, 1);
+      expect(queue.getQueue().nextUp.map((item) => item.baseItem.id.raw), ['ae' * 16, 'ad' * 16]);
+
+      // The first of them plays. Only the order they play in was changed, not where the player has them.
+      player.index = player.sources.indexWhere(
+        (source) => ((source as UriAudioSource).tag as FinampQueueItem).baseItem.id.raw == 'ae' * 16,
+      );
+      player.playbackState.add(PlaybackState(queueIndex: 1));
+      await pumpEventQueue();
+      expect(queue.getQueue().nextUp.map((item) => item.baseItem.id.raw), ['ad' * 16]);
+
+      // Saved like that, it comes back with the same song in Next Up.
+      final saved = queue.getQueue();
+      final stored = FinampStorableQueueInfo.fromQueueInfo(
+        saved,
+        0,
+        FinampPlaybackOrder.shuffled,
+        player.sequenceState.shuffleIndices,
+      );
+      final order = stored.shuffleOrder!;
+      expect(order[saved.previousTracks.length + 1], order[saved.previousTracks.length] + 1);
+
+      await queue.clearNextUp();
+      expect(player.playing, unorderedEquals([...linear, 'ae' * 16]));
+      expect(queue.getQueue().nextUp, isEmpty);
+    });
+  });
+
+  group('a queue that is reloaded', () {
+    final box = Hive.box<FinampStorableQueueInfo>;
+    void download(Iterable<BaseItemDto> songs) => (GetIt.instance<DownloadsService>() as _Downloads).downloaded.addAll({
+      for (final song in songs) song.id: DownloadStub.fromItem(type: DownloadItemType.track, item: song).asItem(null),
+    });
+
+    test('is kept in full among the saved ones before songs that are not downloaded go', () async {
+      await exercise((queue, player) async {
+        download(tracks.take(2));
+        // It wasn't played since it was restored.
+        expect(queue.getQueue().saveState, SavedQueueState.pendingSave);
+        await queue.reloadQueue(archiveQueue: true);
+        expect(player.playing, linear.take(2));
+        expect(QueueService.savedQueues().map((saved) => saved.trackCount), [4]);
+      });
+    });
+
+    test('still counts as played, so a new one replaces it only after it is kept', () async {
+      await exercise((queue, player) async {
+        download(tracks);
+        await queue.startPlayback(items: tracks, source: QueueService.savedQueueSource, beginPlaying: false);
+        expect(queue.getQueue().saveState, SavedQueueState.saving);
+        await queue.reloadQueue();
+        expect(queue.getQueue().saveState, SavedQueueState.saving);
+      });
+    });
+
+    test('plays on as it is when none of its songs can be had', () async {
+      await exercise((queue, player) async {
+        final before = queue.getQueue().saveState;
+        await queue.reloadQueue();
+        expect(queue.getQueue().saveState, before);
+        expect(player.playing, linear);
+      });
+    });
+
+    test("is its listener's own, and older ones are everyone's", () async {
+      await exercise((queue, player) async {
+        FinampStorableQueueInfo saved(String? user) => FinampStorableQueueInfo.fromQueueInfo(
+          queue.getQueue(),
+          0,
+          FinampPlaybackOrder.linear,
+          [0, 1, 2, 3],
+          userId: user,
+        );
+        final users = GetIt.instance<FinampUserHelper>() as _User;
+        await box('Queues').putAll({'1': saved('me'), '2': saved('you'), '3': saved(null), 'latest': saved('you')});
+        await box('Queues').close();
+        await Hive.openBox<FinampStorableQueueInfo>('Queues');
+        users.id = 'me';
+        expect(QueueService.savedQueues().map((queue) => queue.userId), unorderedEquals(['me', null]));
+        users.id = 'you';
+        expect(QueueService.savedQueues().map((queue) => queue.userId), unorderedEquals(['you', null]));
+
+        // Nor does another's play again as the app starts.
+        download(tracks);
+        settings.autoloadLastQueueOnStartup = true;
+        for (final (user, restored) in [('me', false), ('you', true)]) {
+          users.id = user;
+          await box('Queues').put('latest', saved('you'));
+          player.sources.clear();
+          final starting = QueueService();
+          await starting.performInitialQueueLoad();
+          expect(player.sources.isNotEmpty, restored, reason: user);
+          expect(await starting.ensureQueueLoaded(), restored);
+        }
+      });
+    });
+  });
 }

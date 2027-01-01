@@ -91,6 +91,15 @@ extension CensoredMessage on LogRecord {
       );
     }
 
+    // Keys of other services, in the addresses that errors mention.
+    workingLogString = workingLogString.replaceAllMapped(
+      RegExp(
+        r"\b((?:api[_-]?key|apikey|api_sig|sk|token|access_token|session(?:_key)?)=)[^&\s,;)'\x22]+",
+        caseSensitive: false,
+      ),
+      (match) => "${match[1]}KEY",
+    );
+
     workingLogString = workingLogString.replaceAll("\n", "\n\t\t");
 
     return workingLogString;

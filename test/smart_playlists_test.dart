@@ -40,8 +40,22 @@ class _Paths extends PathProviderPlatform {
 class _User extends Fake implements FinampUserHelper {
   @override
   String? currentUserId = 'me';
+  FinampUser? account;
   @override
-  FinampUser? get currentUser => null;
+  FinampUser? get currentUser => switch (currentUserId) {
+    null => null,
+    final id =>
+      account ??
+          FinampUser(
+            id: id,
+            publicAddress: '',
+            localAddress: '',
+            preferLocalNetwork: false,
+            isLocal: false,
+            accessToken: '',
+            serverId: '',
+          ),
+  };
 }
 
 class _Server extends Fake implements JellyfinApiHelper {
@@ -51,6 +65,12 @@ class _Server extends Fake implements JellyfinApiHelper {
   Object? updateError, songsError;
   int created = 0;
   final names = <String?>[];
+
+  /// Where songs were asked for.
+  final libraries = <String?>[];
+
+  /// All songs are by this one.
+  String? artist;
 
   /// Runs while the songs are being asked for.
   Future<void> Function()? onSongs;
@@ -81,8 +101,10 @@ class _Server extends Fake implements JellyfinApiHelper {
     List<BaseItemId>? genreFilters,
   }) async {
     final found = [
-      for (final id in songs) BaseItemDto(id: BaseItemId(id), name: 'Song $id', type: 'Audio', artists: [id]),
+      for (final id in songs)
+        BaseItemDto(id: BaseItemId(id), name: 'Song $id', type: 'Audio', artists: [artist ?? id]),
     ];
+    libraries.add(parentItem?.id.raw);
     await onSongs?.call();
     if (songsError case final error?) throw error;
     return found;
@@ -396,5 +418,81 @@ void main() {
     }
     expect(find.text(AppLocalizationsEn().connectionFailed), findsOneWidget);
     await tester.pumpAndSettle(const Duration(seconds: 5));
+  });
+
+  group('of one music library', () {
+    FinampUser account(String library, {String id = 'me', List<String> all = const ['music', 'audiobooks']}) =>
+        FinampUser(
+          id: id,
+          publicAddress: '',
+          localAddress: '',
+          preferLocalNetwork: false,
+          isLocal: false,
+          accessToken: '',
+          serverId: '',
+          currentViewId: BaseItemId(library),
+          views: {for (final id in all) BaseItemId(id): BaseItemDto(id: BaseItemId(id), name: id)},
+        );
+    Future<void> save({String? library, String? owner = 'me'}) =>
+        File('${_folder.path}/smart_playlists.json').writeAsString(
+          jsonEncode([
+            SmartPlaylist(id: '1', name: 'Mine', playlistId: 'old', userId: owner, libraryId: library).toJson(),
+          ]),
+        );
+    setUp(() => server.playlists['old'] = ['x']);
+
+    test('it is filled from the one it was made in, whichever is selected', () async {
+      user.account = account('music');
+      final made = SmartPlaylist(id: '1', name: 'Mine');
+      await SmartPlaylistService.save(made);
+      expect((await stored()).libraryId, 'music');
+      expect((await stored()).userId, 'me', reason: 'so it stays out of the sync of another account');
+      user.account = account('audiobooks');
+      await SmartPlaylistService.sync(await stored());
+      expect(server.libraries.toSet(), {'music'});
+      expect((await stored()).libraryId, 'music');
+    });
+
+    test("one from before that was kept isn't filled by itself from what may be another", () async {
+      user.account = account('audiobooks');
+      await save();
+      await SmartPlaylistService.refreshDue();
+      expect(server.playlists['old'], ['x']);
+      // With one library there's no doubt.
+      user.account = account('music', all: ['music']);
+      await SmartPlaylistService.refreshDue();
+      expect(server.playlists['old'], unorderedEquals(['a', 'b']));
+    });
+
+    test("one whose library is gone isn't either, until it's saved again", () async {
+      user.account = account('audiobooks');
+      await save(library: 'gone');
+      await SmartPlaylistService.refreshDue();
+      expect(server.playlists['old'], ['x']);
+      user.account = account('audiobooks', all: ['audiobooks']);
+      await SmartPlaylistService.refreshDue();
+      expect(server.playlists['old'], ['x'], reason: 'nor from the only one left');
+      await SmartPlaylistService.save(await stored());
+      expect((await stored()).libraryId, 'audiobooks');
+      await SmartPlaylistService.refreshDue();
+      expect(server.playlists['old'], unorderedEquals(['a', 'b']));
+    });
+  });
+
+  test("another account's aren't listed, and stay", () async {
+    await File('${_folder.path}/smart_playlists.json').writeAsString(
+      jsonEncode([
+        for (final owner in ['me', 'you', null]) SmartPlaylist(id: '$owner', name: '$owner', userId: owner).toJson(),
+      ]),
+    );
+    expect((await SmartPlaylistService.own()).map((playlist) => playlist.id), ['me', 'null']);
+    await SmartPlaylistService.delete((await SmartPlaylistService.own()).first);
+    expect((await SmartPlaylistService.load()).map((playlist) => playlist.id), ['you', 'null']);
+  });
+
+  test('keeps every matching song of an artist who dominates', () async {
+    server.artist = 'One';
+    server.songs = [for (var i = 0; i < 30; i++) '$i'];
+    expect(await SmartPlaylistService.tracks(SmartPlaylist(id: '1', name: 'Mine', size: 30)), hasLength(30));
   });
 }

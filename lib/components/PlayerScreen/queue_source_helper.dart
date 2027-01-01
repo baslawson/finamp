@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/components/confirmation_prompt_dialog.dart';
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/l10n/app_localizations.dart';
@@ -130,9 +131,13 @@ void navigateToSource(BuildContext context, QueueItemSource source) {
       }
       break;
     case QueueItemSourceType.homeScreenSection:
-      final sectionInfo = FinampSettingsHelper.finampSettings.homeScreenConfiguration.sections.singleWhere(
-        (section) => section.id == source.id,
-      );
+      final sectionInfo = FinampSettingsHelper.finampSettings.homeScreenConfiguration.sections
+          .where((section) => section.id == source.id)
+          .firstOrNull;
+      if (sectionInfo == null) {
+        GlobalSnackbar.message((context) => context.l10n.queueSourceGone);
+        break;
+      }
       Navigator.of(
         context,
       ).push(MaterialPageRoute<MusicScreen>(builder: (context) => MusicScreen(singleTabConfig: sectionInfo)));
@@ -196,6 +201,7 @@ Future<bool> removeFromPlaylistNow(BaseItemDto parent, String playlistItemId) as
     );
 
     playlistRemovalsCache.add(parent.id.raw + playlistItemId);
+    GetIt.instance<ProviderContainer>().invalidate(getAlbumOrPlaylistTracksProvider);
 
     GlobalSnackbar.message((context) => AppLocalizations.of(context)!.removedFromPlaylist, isConfirmation: true);
     return true;
@@ -223,6 +229,7 @@ Future<bool> addItemsToPlaylist(List<BaseItemDto> items, BaseItemDto parent) asy
       return item.id;
     }).toList(),
   );
+  GetIt.instance<ProviderContainer>().invalidate(getAlbumOrPlaylistTracksProvider);
 
   // re-sync playlist to download added item if needed
   final downloadsService = GetIt.instance<DownloadsService>();

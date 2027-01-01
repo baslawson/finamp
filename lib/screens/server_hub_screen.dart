@@ -130,9 +130,11 @@ class _ServerHubScreenState extends State<ServerHubScreen> {
     final originalIndex = (saved['index'] as num).toInt();
     final current = byId[ids[originalIndex].replaceAll('-', '')];
     if (ordered.isEmpty || current == null) throw const ServerHubException('The saved song is no longer available.');
+    // The song can be in it more than once, and ones before it may be gone.
+    final before = ids.take(originalIndex).where((id) => byId.containsKey(id.replaceAll('-', ''))).length;
     await GetIt.instance<QueueService>().startPlayback(
       items: ordered,
-      startingIndex: ordered.indexOf(current),
+      startingIndex: before,
       beginPlaying: false,
       order: FinampPlaybackOrder.linear,
       randomizeGenerated: false,

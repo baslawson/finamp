@@ -181,7 +181,7 @@ Future<AlphabetList> mount(
         locale: const Locale('en'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(body: MusicScreenTabView(displayable: request)),
+        home: Scaffold(body: MusicScreenTabView(displayable: request, onResetFilters: () {})),
       ),
     ),
   );

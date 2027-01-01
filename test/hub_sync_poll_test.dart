@@ -510,4 +510,16 @@ void main() {
       expect(most, lessThanOrEqualTo(ServerHubService.mostAtOnce));
     });
   });
+
+  test("an account of another server doesn't reach this one's analyzer", () async {
+    expect(await ServerHubService.connect(), isNotNull);
+    await SharedPreferencesAsync().setString(
+      'analyzerServer',
+      jsonEncode({
+        'id': 'another',
+        'addresses': ['https://another.example'],
+      }),
+    );
+    expect(await ServerHubService.connect(), isNull);
+  });
 }

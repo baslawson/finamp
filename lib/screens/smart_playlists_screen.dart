@@ -58,7 +58,7 @@ class _SmartPlaylistsScreenState extends State<SmartPlaylistsScreen> {
   }
 
   Future<void> _load() async {
-    final playlists = await SmartPlaylistService.load();
+    final playlists = await SmartPlaylistService.own();
     if (mounted) setState(() => _playlists = playlists);
   }
 

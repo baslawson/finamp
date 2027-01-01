@@ -1,4 +1,4 @@
-# Finamp+ status (started 2026-11-09, last updated 2027-01-01)
+# Finamp+ status (started 2026-11-09, last updated 2027-01-02)
 
 Working notes for this fork. This repository is public: no server addresses, account IDs, keys or log contents here.
 
@@ -13,7 +13,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 - **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.117). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,278 tests on 2027-01-01). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,328 tests on 2027-01-02). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -38,6 +38,33 @@ Not done yet:
 - Tugtainer's settings haven't been checked. They're in its main instance, which needs a login. Since 7 November its agent has only listed containers and inspected images, never updated one. With Jellyfin pinned, this only matters for the other containers.
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
+
+## 1.6.118: alarm after a restart, sync and accounts (2027-01-02)
+
+No analyzer update needed. All fixes, found by reading the code, as no phone log had arrived since 1.6.117.
+
+1. **Alarm** (`MusicAlarm.kt`): it also rings on a phone that restarted in the night and is still locked, with the phone's own alarm sound: the app can't open before the first unlock. The alarms are kept in storage that can be read then ("device protected"), and are moved there at the first start.
+2. **Volume without a crossfade** (`NormalizationSettings.java`, `CrossfadeAudioSink.java`): a song starts at its own volume, instead of at the one before's for a moment. The app only hears of a new song once it's heard, so the next one's level is sent ahead and switched to where that song's sound begins. Going back within the song, or jumping to another, is told the player first.
+3. **Widget and headset:** Next and Previous load the saved queue when Android had closed the app, as Play did. The widget no longer shows a pause button after a restart. The DJ's phone voice tries again after it failed to start. Closing the app during "What's this song?" ends the recording.
+4. **Sync:** a saved station has its own tuning while it plays here (`radio.playing.*`, not synced), so Radio's own, which is synced, stays as it was. A smart playlist changed or deleted elsewhere isn't refreshed with the old rules before the next start. "Resume here" gets the latest queue, and the right song when one is in it twice.
+5. **Accounts:** keys of Ticketmaster and Last.fm are left out of logs. A smart playlist belongs to the account that made it, and others don't see it. Logins and AI keys set up by another account are only synced when this one turns that on. If another account changed or removed them meanwhile, that isn't sent: the ones on the hub come back (`settingsKeysAccount`, `SettingsSyncMerge.restoreHubs`). Saved queues are shown to the account that played them (`FinampStorableQueueInfo.userId`, field 10). The login goes only to the analyzer of the account's own server, told by the server's ID (`analyzerServer`). An analyzer set up before belongs to the first account that asks. After setting up Jellyfin anew, the analyzer's address has to be saved again in the app.
+6. **Lists:** a smart playlist keeps the library it was made in, and all its matching songs when one artist dominates. Random lists show nothing twice and end. "Shuffle some" draws from the whole genre. Play on a Home row of genres plays some of each, up to the number of songs set for shuffling.
+7. **Queue and downloads:** going offline keeps the full queue among the saved ones, and a reload that fails leaves the queue as it is. Clearing Next Up while shuffled takes the right songs, and a queue whose Next Up was rearranged while shuffled can be restored (`nextUpTogether`). Downloads go on once there's room again. Unticking "Transcode" works when "always" is set.
+8. **Screens:** open playlists and albums follow what's added and removed. "Playing from", "Remove from playlist" (now only for a known entry) and "Reset filters" work in every list. From upstream: the sleep timer's page isn't cut off (`e5d848a4`), and closing the player while seeking gives no error (`bdb4ada7`).
+
+Old saved queues don't say whose they are, so every account on the phone sees them. Old smart playlists get the library selected when they're next saved; until then they don't refresh by themselves if the account has more than one.
+
+`build_runner` can't read the newer Dart syntax in some screens, so field 10 was added to `finamp_models.g.dart` by hand.
+
+Checked by Codex and a second reviewer, with rechecks of the fixes. Most of what they found was about logins on a phone with two accounts. The last of it (a sync that is still reading as the next account logs in, `_checkInUse`) was fixed and tested, but not reviewed again. Left as it is:
+
+- A login changed just before logging out, with the hub not reached, is undone when the next account also changes one.
+- After songs of Next Up were moved while shuffled, a song added to Next Up can land further down (`NextUpShuffleOrder.insert`). That was so before.
+- A restored shuffled queue with songs from several lists can show the wrong "Playing from" for a song (`loadSavedQueue` reads the sources in another order than they're saved in). Also from before.
+
+Without a test: open playlists and albums refreshing, the download dialog, "Playing from" for a Home row that's gone, downloads after a full disk, and everything in Kotlin except that it compiles.
+
+To try on a phone: restart it with an alarm set a few minutes ahead and leave it locked; quiet and loud songs after each other with the crossfade off; Next on the widget after swiping the app away; the alarm after the update, without opening the app first.
 
 ## 1.6.117: music that starts sooner (2027-01-01)
 
@@ -340,6 +367,8 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 
 ## To check next
 
+- **1.6.118 on the phone:** open the app once after the update, set an alarm ten minutes ahead, restart the phone and leave it locked: it should ring with the phone's own alarm sound. With the crossfade off, play quiet and loud songs after each other, also with repeat one and after skipping: each should start at its own volume. Swipe the app away and press Next on the widget. With a second account on the phone: its Smart playlists and Saved queues should show nothing new of the first one's.
+- **1.6.117 on the phone:** an alarm with an AI mix, how soon songs start at home and on mobile data, a run with Radio on, and the car's lists in offline mode.
 - **1.6.116 on the phone:** tap a song far down in the Songs tab: that one should play. In Radio controls, tap "More like this" in airplane mode: the queue should stay. Connect headphones with a sound profile, change the DJ's volume and disconnect: your own setting should be back, and theirs again when they reconnect. Add the stats widget and look at it after midnight without opening Finamp+. Listen Together on two devices: let a song end, and both should go on to the next one together.
 - **1.6.115 on the phone:** set an alarm two minutes ahead for each of these. Locked: the music starts over the lock screen. In use: the phone's alarm sound starts at once; try Stop, Snooze and Play music, and let the snoozed one ring. With media volume at zero: it should be heard, and the volume be zero again after Stop. Two alarms a minute apart. Skip one morning of a repeating alarm. Restart the phone with an alarm set.
 - **1.6.114 on the phone:** the alarm in airplane mode with downloads (it should play those), and with none (the phone's own alarm sound). Snooze it, and cancel that on the alarm page. Open the app again hours after the alarm: it shouldn't ring. In the car, tap a song in a list. Sleep sounds: disconnect the earbuds. Close the app halfway through a song, open it, and see whether it's in Year in Music.

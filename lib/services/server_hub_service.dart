@@ -46,14 +46,14 @@ class ServerHubService {
         : null;
     if (user == null) return null;
     final settings = await AnalyzerService.getSettings();
-    if (settings.url == null || RadioPreferencesStore.scope != scope) return null;
+    if (settings.url == null || !await AnalyzerService.isFor(user) || RadioPreferencesStore.scope != scope) return null;
     return ServerHubService._(settings.url!, settings.token ?? '', user.accessToken, scope);
   }
 
   /// For the [user] whose turn it will be, before that's set up as the app starts.
   static Future<ServerHubService?> connectAtStart(FinampUser user, String scope) async {
     final settings = await AnalyzerService.getSettings();
-    if (settings.url == null) return null;
+    if (settings.url == null || !await AnalyzerService.isFor(user)) return null;
     return ServerHubService._(settings.url!, settings.token ?? '', user.accessToken, scope, atStart: true);
   }
 

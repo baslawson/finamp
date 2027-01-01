@@ -4,7 +4,6 @@ import 'package:collection/collection.dart';
 import 'package:finamp/components/MusicScreen/sort_and_filter_row.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:get_it/get_it.dart';
-import 'package:hive_ce/hive.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../components/global_snackbar.dart';
@@ -16,6 +15,7 @@ import 'album_screen_provider.dart';
 import 'artist_content_provider.dart';
 import 'finamp_settings_helper.dart';
 import 'finamp_user_helper.dart';
+import 'queue_service.dart';
 import 'home_cache.dart';
 import 'item_by_id_provider.dart';
 import 'jellyfin_api_helper.dart';
@@ -258,6 +258,9 @@ Future<PlayableSlice> getPlayableSlice(
       final trackLimit = limit! + preTracks;
       // Drop normal child size by half to reduce the odds of undershooting.  Clamps to a minimum expected child size of one.
       int childLimit = (trackLimit / max(1.0, item.normalChildSize / 2.0)).ceil();
+      // One genre can have more songs than are played: each of those on show gets its share.
+      final genres = item is MusicScreenPlayable && item.tab == ContentType.genres;
+      if (genres) childLimit = max(childLimit, homeScreenSectionItemLimit);
       final (children, childFuture) = everything != null
           ? (
               [
@@ -279,6 +282,7 @@ Future<PlayableSlice> getPlayableSlice(
         trackLimit,
         preTracks,
         hardLimit,
+        shared: genres,
       );
     case PlayableQueue():
       // TODO: add special queue slice
@@ -297,8 +301,16 @@ Future<PlayableSlice> _fetchFromChildren(
   int startingChild,
   int? limit,
   int preTracks,
-  bool hardLimit,
-) async {
+  bool hardLimit, {
+  bool shared = false,
+}) async {
+  if (shared && childFuture != null) {
+    children.addAll(await childFuture);
+    childFuture = null;
+  }
+
+  /// How many songs of child [i] are wanted, with room for [left]: shared with those after it.
+  int? childLimit(int i, int? left) => left == null || !shared ? left : (left / (children.length - i)).ceil();
   final precacheOutput = <BaseItemDto>[];
   // If all children are tracks, we can just add every available child during the precache
   // phase instead of delaying to the resolve phase.
@@ -319,7 +331,11 @@ Future<PlayableSlice> _fetchFromChildren(
       break;
     }
     precacheOutput.addAll(
-      await _flattenToTracks(ref, item: children[i], limit: limit == null ? null : limit - precacheOutput.length),
+      await _flattenToTracks(
+        ref,
+        item: children[i],
+        limit: childLimit(i, limit == null ? null : limit - precacheOutput.length),
+      ),
     );
     precachedChildren++;
   }
@@ -346,7 +362,7 @@ Future<PlayableSlice> _fetchFromChildren(
       final futureLimit = limit == null ? null : limit - precacheOutput.length;
       final output = <BaseItemDto>[];
       for (int i = min(startingChild + precachedChildren, children.length); i <= children.length; i++) {
-        if (futureLimit != null && output.length > futureLimit) {
+        if (futureLimit != null && output.length >= futureLimit) {
           break;
         }
         if (i == children.length && childFuture != null) {
@@ -357,7 +373,11 @@ Future<PlayableSlice> _fetchFromChildren(
           break;
         }
         output.addAll(
-          await _flattenToTracks(ref, item: children[i], limit: futureLimit == null ? null : -output.length),
+          await _flattenToTracks(
+            ref,
+            item: children[i],
+            limit: childLimit(i, futureLimit == null ? null : futureLimit - output.length),
+          ),
         );
       }
       return futureLimit == null || !hardLimit ? output : output.slice(0, min(futureLimit, output.length));
@@ -365,6 +385,11 @@ Future<PlayableSlice> _fetchFromChildren(
     combineTracks: true,
   );
 }
+
+/// What to take songs from for shuffling [item]. Of a genre only some are played, which are to come from all of it, not
+/// from the top of the list.
+FinampPlayable toShuffle(FinampPlayable item) =>
+    item is Genre ? (item as FinampSortable).copyWith(item.sortConfig.shuffled) as FinampPlayable : item;
 
 @riverpod
 Future<PlayableSlice> getAlbumShuffledPlayerSlice(Ref ref, {required FinampPlayable item}) async {
@@ -534,10 +559,7 @@ Future<List<FinampDisplayableOrPlayable>> getChildren(
     case FinampUnpagedDisplayable<FinampPlayableDto>():
       return await ref.watch(getChildItemsProvider(item: item).future);
     case LatestQueues():
-      final queuesBox = Hive.box<FinampStorableQueueInfo>("Queues");
-      var queueMap = queuesBox.toMap();
-      queueMap.remove("latest");
-      var queueList = queueMap.values.toList();
+      var queueList = QueueService.savedQueues();
       queueList.sort((x, y) {
         return switch (item.sortConfig.sortBy) {
           SortBy.dateCreated || SortBy.datePlayed => x.creation.compareTo(y.creation),

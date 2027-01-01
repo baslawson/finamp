@@ -1753,7 +1753,8 @@ class DownloadItem extends DownloadStub {
       if (!forceCopy) {
         if (viewId == null || viewId == this.viewId) {
           // A playlist's etag says whether it needs checking next time, so a new one has to be kept.
-          final newPlaylistEtag = item != null && baseItemType == BaseItemDtoType.playlist && item.etag != baseItem!.etag;
+          final newPlaylistEtag =
+              item != null && baseItemType == BaseItemDtoType.playlist && item.etag != baseItem!.etag;
           if (item == null || (baseItem!.mostlyEqual(item) && !newPlaylistEtag)) {
             var equal = const DeepCollectionEquality().equals;
             if (newOrderedChildren == null || equal(newOrderedChildren, orderedChildren)) {
@@ -3974,14 +3975,16 @@ class FinampStorableQueueInfo extends FinampStorableQueueInfoLegacy {
     required this.sourceIndex,
     required this.trackSourceIndexes,
     required this.packedShuffleOrder,
+    this.userId,
   });
 
   factory FinampStorableQueueInfo.fromQueueInfo(
     FinampQueueInfo info,
     int? seek,
     FinampPlaybackOrder? order,
-    List<int> shuffleOrder,
-  ) {
+    List<int> shuffleOrder, {
+    String? userId,
+  }) {
     final List<QueueItemSource> sourceList = [];
     final List<int> sourceIndexes = [];
 
@@ -4015,22 +4018,13 @@ class FinampStorableQueueInfo extends FinampStorableQueueInfoLegacy {
     // Validate shuffle order matches queue tracks
     assert(shuffleOrder.length == info.trackCount);
     assert(shuffleOrder.toSet().length == shuffleOrder.length);
-    bool validateNextUp() {
-      // If we are not shuffled, the order will not be stored, so we do not need to and cannot validate.
-      if (order != FinampPlaybackOrder.shuffled) return true;
-      if ((info.currentTrack == null ? 0 : 1) + info.nextUp.length > 1) {
-        int lastIndex = shuffleOrder[info.previousTracks.length];
-        for (int i = 1; i < (info.currentTrack == null ? 0 : 1) + info.nextUp.length; i++) {
-          final newIndex = shuffleOrder[info.previousTracks.length + i];
-          if (newIndex != lastIndex + 1) return false;
-          lastIndex = newIndex;
-        }
-      }
-      return true;
+    if (order == FinampPlaybackOrder.shuffled) {
+      shuffleOrder = nextUpTogether(
+        shuffleOrder,
+        info.previousTracks.length,
+        (info.currentTrack == null ? 0 : 1) + info.nextUp.length,
+      );
     }
-
-    assert(validateNextUp(), shuffleOrder.toString());
-
     final packedOrder = info.trackCount <= 1
         ? BitBuffer()
         : BitBuffer.fromBits(shuffleOrder, bitsPerIndex: (info.trackCount - 1).bitLength);
@@ -4045,7 +4039,28 @@ class FinampStorableQueueInfo extends FinampStorableQueueInfoLegacy {
       sourceIndex: queueSource,
       trackSourceIndexes: buffer.toUInt8List(),
       packedShuffleOrder: order == FinampPlaybackOrder.shuffled ? packedOrder.toUInt8List() : null,
+      userId: userId,
     );
+  }
+
+  /// [order] with the [count] songs played from [first] on next to each other in the player as well. That's how a saved
+  /// queue tells which are in Next Up, but moving songs while shuffled only changes the order they play in.
+  @visibleForTesting
+  static List<int> nextUpTogether(List<int> order, int first, int count) {
+    bool apart(int i) => order[first + i] != order[first] + i;
+    if (count < 2 || !Iterable<int>.generate(count).any(apart)) return order;
+    final played = List.filled(order.length, 0, growable: true);
+    for (final (play, position) in order.indexed) {
+      played[position] = play;
+    }
+    final moved = [for (var i = 1; i < count; i++) first + i];
+    played.removeWhere(moved.contains);
+    played.insertAll(played.indexOf(first) + 1, moved);
+    final together = List.filled(order.length, 0);
+    for (final (position, play) in played.indexed) {
+      together[play] = position;
+    }
+    return together;
   }
 
   @HiveField(0)
@@ -4082,6 +4097,13 @@ class FinampStorableQueueInfo extends FinampStorableQueueInfoLegacy {
 
   @HiveField(9)
   final Uint8List? packedShuffleOrder;
+
+  /// Who played it. Not known for those saved before 1.6.118.
+  @HiveField(10)
+  final String? userId;
+
+  /// Whether [user] may see it: others using this device have their own.
+  bool isFor(String? user) => userId == null || userId == user;
 
   QueueItemSource get source => sourceList[sourceIndex];
 

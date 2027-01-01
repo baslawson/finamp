@@ -83,6 +83,26 @@ abstract final class SettingsSyncMerge {
     }
   }
 
+  /// For settings that another account may have changed here: the [hub]'s are to be taken over. Those that only this
+  /// device has stay here, unless they're to be [shared].
+  static void restoreHubs({
+    required Map<String, Object> local,
+    required Map<String, SyncedSetting> hub,
+    required Map<String, AgreedSetting> agreed,
+    required bool Function(String key) these,
+    required bool shared,
+  }) {
+    for (final key in {...local.keys, ...hub.keys, ...agreed.keys}.where(these)) {
+      if (hub[key]?.value != null) {
+        agreed[key] = (hub: notTaken, here: digest(local[key]));
+      } else if (shared) {
+        agreed.remove(key);
+      } else {
+        agreed[key] = (hub: "", here: digest(local[key]));
+      }
+    }
+  }
+
   /// What the user has changed here since [agreed], with when each was first noticed.
   static Map<String, SettingEdit> edits({
     required Map<String, Object> local,

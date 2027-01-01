@@ -352,6 +352,10 @@ class _MusicScreenState extends ConsumerState<MusicScreen> with TickerProviderSt
                           refresh: refreshMap[tabType],
                           allowTrackGestures: widget.singleTabConfig != null,
                           displayable: displayable,
+                          onResetFilters: () {
+                            sortAndFilterControllerMap[contentTabType]!.resetFilters();
+                            _stopSearching();
+                          },
                         ),
                       ),
                     ),

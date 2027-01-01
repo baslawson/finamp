@@ -102,6 +102,7 @@ class SettingsSyncService extends ChangeNotifier {
     // How to reach the hub: from here another address may be needed, and a wrong one would end the sync.
     "analyzerUrl",
     "analyzerToken",
+    "analyzerServer",
     // Headphones, speakers and the car.
     "headphoneEqCorrection",
     "headphoneTone",
@@ -152,6 +153,8 @@ class SettingsSyncService extends ChangeNotifier {
     "hub.",
     "radio.preferences.",
     "radio.stations.",
+    // How the station playing here is tuned.
+    "radio.playing.",
     // What was heard goes with the history.
     "playedRecentlyPlays_",
     "playedRecentlyCleared_",
@@ -251,7 +254,95 @@ class SettingsSyncService extends ChangeNotifier {
   static String _itemOf(String key) => key.substring(key.indexOf(" ") + 1);
 
   bool _isSynced(_State state, String key) =>
-      isSynced(key, withKeys: state.withKeys, account: state.account) && !_tooLarge.contains(key);
+      isSynced(key, withKeys: state.withKeys && !_othersKeys, account: state.account) &&
+      !_tooLarge.contains(key) &&
+      !_othersPlaylists.contains(key);
+
+  /// Whose the logins and keys on this device are, as they're kept once, for whoever uses it: the account, how they were
+  /// when it was last in use, and whether another one was in use since.
+  @visibleForTesting
+  static const keysAccount = "settingsKeysAccount";
+
+  /// Whether the logins and keys on this device were made by another account, and this one didn't choose to sync them.
+  bool get othersKeys => _othersKeys;
+  bool _othersKeys = false;
+
+  /// The smart playlists of other accounts on this device, or that came from one through an earlier version.
+  Set<String> _othersPlaylists = {};
+
+  /// Keeps whose the logins and keys are, from the first account that had them here until there are none. [state] is
+  /// that of [account]'s sync, if it's on.
+  Future<void> _checkKeys(String account, [_State? state]) async {
+    if (account == _accountOf(null)) return;
+    final inUse = _account();
+    final preferences = SharedPreferencesAsync();
+    final text = await preferences.getString(keysAccount);
+    final known = text == null ? null : jsonDecode(text) as Map<String, dynamic>;
+    final now = await _keysNow();
+    // Logged out meanwhile: these can be the next one's.
+    if (_account() != inUse) return;
+    _othersKeys = known != null && known["account"] != account && now.isNotEmpty;
+    if (_othersKeys) {
+      if (known!["visited"] != true) await preferences.setString(keysAccount, jsonEncode(known..["visited"] = true));
+      return;
+    }
+    // Another account may have changed or removed them meanwhile, which isn't to be sent as if this one did.
+    final changed = known != null && (known["account"] != account || known["visited"] == true && known["keys"] != now);
+    if (changed && state != null) {
+      state.keysElsewhere = true;
+      await _save(state);
+    } else if (changed && now.isNotEmpty) {
+      // Without a sync there's nothing to take its own from: nobody's until it turns this on.
+      await _claimKeys("", now: now);
+      _othersKeys = true;
+      return;
+    }
+    await _claimKeys(account, now: now);
+  }
+
+  /// Before the account in use logs out: what it changed is still its own, and what the next one changes isn't.
+  /// Doesn't wait for a sync, which can still be under way when the next one has logged in.
+  Future<void> leaving() async {
+    final account = _account();
+    if (!_loaded) await _oneByOne(load);
+    if (_account() == account) await _checkKeys(account, _state?.account == account ? _state : null);
+  }
+
+  /// Ends a sync of [account] when it's no longer the one in use: what's here can be another one's by now.
+  void _checkInUse(String account) {
+    if (_account() != account) throw StateError("Another account is in use");
+  }
+
+  /// Short for all logins and keys here, to see whether they're still the same. Empty when there are none.
+  Future<String> _keysNow() async {
+    final keys = {
+      for (final MapEntry(:key, :value) in (await SharedPreferencesAsync().getAll()).entries)
+        if (_keys.hasMatch(key)) key: value,
+    };
+    return keys.isEmpty
+        ? ""
+        : SettingsSyncMerge.digest([for (final key in keys.keys.toList()..sort()) "$key=${keys[key]}"]);
+  }
+
+  Future<void> _claimKeys(String account, {String? now}) async {
+    final preferences = SharedPreferencesAsync();
+    final text = jsonEncode({"account": account, "keys": now ?? await _keysNow(), "visited": false});
+    if (await preferences.getString(keysAccount) != text) await preferences.setString(keysAccount, text);
+    _othersKeys = false;
+  }
+
+  void _findOthersPlaylists(_State state, List<Map<String, dynamic>> here) {
+    final user = _storedUser();
+    if (user == null || _accountOf(user) != state.account) return;
+    bool others(Object? rules) => rules is Map && rules["userId"] != null && rules["userId"] != user.id;
+    final own = {for (final rules in here) "l/${rules["id"]}": rules};
+    _othersPlaylists = {
+      for (final MapEntry(:key, :value) in own.entries)
+        if (others(value)) key,
+      for (final MapEntry(:key, :value) in state.settings.entries)
+        if (key.startsWith("l/") && !own.containsKey(key) && others(value.value)) key,
+    };
+  }
 
   /// What was made or entered by the user, so joining never takes it away.
   static bool _made(String key) =>
@@ -282,7 +373,7 @@ class SettingsSyncService extends ChangeNotifier {
   /// Whether the settings of the account in use are synced here.
   bool get enabled => _state != null && _state!.account == _account();
   SettingsSyncProblem? get problem => enabled ? _problem : null;
-  bool get withKeys => _state?.withKeys ?? true;
+  bool get withKeys => (_state?.withKeys ?? true) && !_othersKeys;
 
   /// Whether what's listened to and skipped is synced too.
   bool get withHistory => _state?.withHistory ?? true;
@@ -322,6 +413,7 @@ class SettingsSyncService extends ChangeNotifier {
 
   /// Everything on this device that can be synced, by key.
   Future<Map<String, Object>> _gather(_State state) async {
+    final inUse = _account();
     final List<Map<String, dynamic>> playlists;
     try {
       playlists = await _smartPlaylistRules();
@@ -331,7 +423,11 @@ class SettingsSyncService extends ChangeNotifier {
       if (identical(state, _state)) await _save(state);
       rethrow;
     }
+    _findOthersPlaylists(state, playlists);
+    _checkInUse(inUse);
+    await _checkKeys(state.account, state);
     final preferences = await SharedPreferencesAsync().getAll();
+    _checkInUse(inUse);
     final settings = <String, Object>{
       for (final MapEntry(:key, :value) in preferences.entries)
         if (SettingsBackupService.typeOf(value) != null && !SettingsLists.isList(key))
@@ -437,6 +533,7 @@ class SettingsSyncService extends ChangeNotifier {
       try {
         await load();
         final state = _state;
+        if (state == null || !enabled) await _checkKeys(_account());
         if (state == null || !enabled || state.joining) return;
         await _syncState(state, force: force, leaving: leaving);
       } catch (e) {
@@ -621,15 +718,20 @@ class SettingsSyncService extends ChangeNotifier {
     required bool force,
     required bool leaving,
   }) async {
+    _checkInUse(state.account);
     final local = await _gather(state);
     bool synced(String key) => _isSynced(state, key);
-    if (state.keysAgain) {
-      SettingsSyncMerge.takeHubs(
+    bool keys(String key) => key.startsWith("p/") && _keys.hasMatch(key.substring(2)) && synced(key);
+    if (state.keysElsewhere) {
+      SettingsSyncMerge.restoreHubs(
         local: local,
         hub: state.settings,
         agreed: state.agreed,
-        these: (key) => key.startsWith("p/") && _keys.hasMatch(key.substring(2)) && synced(key),
+        these: keys,
+        shared: state.keysAgain,
       );
+    } else if (state.keysAgain) {
+      SettingsSyncMerge.takeHubs(local: local, hub: state.settings, agreed: state.agreed, these: keys);
     }
     state.edits = SettingsSyncMerge.edits(
       local: local,
@@ -686,6 +788,7 @@ class SettingsSyncService extends ChangeNotifier {
     state
       ..resend = false
       ..keysAgain = false
+      ..keysElsewhere = state.keysElsewhere && !withKeys
       ..settings = plan.settings
       ..agreed = plan.agreed
       ..edits = {
@@ -913,14 +1016,25 @@ class SettingsSyncService extends ChangeNotifier {
   /// Called when changes from other devices first wait for a restart.
   void Function()? onWaiting;
 
+  /// The smart playlists that were changed or removed on another device, which happens here at the next start.
+  Set<String> _waitingPlaylists = {};
+
+  /// Whether the smart playlist called [id] is no longer as it is here.
+  bool isPlaylistOutdated(String id) => enabled && _waitingPlaylists.contains(id);
+
   void _countWaiting(_State state, Map<String, Object> local) {
     final before = _waiting;
-    _waiting = SettingsSyncMerge.waiting(
+    final waiting = SettingsSyncMerge.waiting(
       local: local,
       hub: state.settings,
       agreed: state.agreed,
       synced: (key) => _isSynced(state, key),
-    ).length;
+    );
+    _waiting = waiting.length;
+    _waitingPlaylists = {
+      for (final key in waiting.keys)
+        if (key.startsWith("l/")) key.substring(2),
+    };
     if (before == 0 && _waiting > 0) onWaiting?.call();
   }
 
@@ -1066,6 +1180,7 @@ class SettingsSyncService extends ChangeNotifier {
     final random = Random.secure();
     final id = [for (var i = 0; i < 16; i++) random.nextInt(256).toRadixString(16).padLeft(2, "0")].join();
     final state = _newState(id, await SettingsVault.create(password), withKeys)..withHistory = withHistory;
+    if (withKeys) await _claimKeys(state.account);
     _tooLarge.clear();
     for (var attempt = 0; ; attempt++) {
       final status = Map<String, dynamic>.from(await hub("GET", "/api/vault") as Map);
@@ -1110,6 +1225,7 @@ class SettingsSyncService extends ChangeNotifier {
       ..settings = _settingsFrom(contents)
       ..joining = true;
     _takeListsApart(state.settings, known: const {});
+    if (withKeys) await _claimKeys(state.account);
     await _gather(state);
     await _fetchFiles(state, hub);
     await _adopt(state);
@@ -1123,6 +1239,7 @@ class SettingsSyncService extends ChangeNotifier {
     _problem = null;
     _tooNew = null;
     _waiting = 0;
+    _waitingPlaylists = {};
     _forgetHistory();
     _retries.succeeded();
     notifyListeners();
@@ -1130,7 +1247,11 @@ class SettingsSyncService extends ChangeNotifier {
 
   Future<void> setWithKeys(bool withKeys) => _oneByOne(() async {
     final state = _state;
-    if (state == null || state.withKeys == withKeys) return;
+    if (state == null || this.withKeys == withKeys) return;
+    if (withKeys) {
+      if (_othersKeys) state.keysElsewhere = true;
+      await _claimKeys(state.account);
+    }
     state
       ..withKeys = withKeys
       ..keysAgain = withKeys;
@@ -1162,6 +1283,7 @@ class SettingsSyncService extends ChangeNotifier {
     _loaded = true;
     _problem = null;
     _waiting = 0;
+    _waitingPlaylists = {};
     _tooLarge.clear();
     _forgetHistory();
     notifyListeners();
@@ -1426,6 +1548,7 @@ class _State {
         ..joining = json["joining"] as bool
         ..resend = json["resend"] as bool
         ..keysAgain = json["keysAgain"] as bool
+        ..keysElsewhere = json["keysElsewhere"] as bool? ?? false
         // Neither was there in version 1.6.111.
         ..withHistory = json["withHistory"] as bool? ?? true
         ..months = {...(json["months"] as Map<String, dynamic>? ?? const {}).cast<String, int>()}
@@ -1468,6 +1591,9 @@ class _State {
   /// Whether logins and keys are synced again since the last sync.
   bool keysAgain = false;
 
+  /// Whether another account may have changed the logins and keys here since the last sync.
+  bool keysElsewhere = false;
+
   bool withHistory = true;
 
   /// The files of months whose listens are all in the log here, and how many of them as another account's.
@@ -1500,6 +1626,7 @@ class _State {
     "joining": joining,
     "resend": resend,
     "keysAgain": keysAgain,
+    "keysElsewhere": keysElsewhere,
     "withHistory": withHistory,
     "months": months,
     "applying": {

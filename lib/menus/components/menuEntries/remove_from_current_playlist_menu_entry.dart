@@ -26,17 +26,11 @@ class RemoveFromCurrentPlaylistMenuEntry extends ConsumerWidget implements Hidea
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return Visibility(
-      visible:
-          parentItem != null &&
-          BaseItemDtoType.fromItem(parentItem!) == BaseItemDtoType.playlist &&
-          !ref.watch(finampSettingsProvider.isOffline),
+      visible: _isInPlaylist && !ref.watch(finampSettingsProvider.isOffline),
       child: MenuEntry(
         icon: TablerIcons.playlist_x,
         title: AppLocalizations.of(context)!.removeFromPlaylistTitle,
-        enabled:
-            parentItem != null &&
-            (BaseItemDtoType.fromItem(parentItem!) == BaseItemDtoType.playlist &&
-                ref.watch(canEditPlaylistProvider(parentItem!))),
+        enabled: _isInPlaylist && ref.watch(canEditPlaylistProvider(parentItem!)),
         onTap: () async {
           Navigator.pop(context); // close menu
           var removed = await removeFromPlaylist(
@@ -57,6 +51,12 @@ class RemoveFromCurrentPlaylistMenuEntry extends ConsumerWidget implements Hidea
     );
   }
 
+  /// Whether it's known which entry of a playlist this is, which a song found in another way doesn't tell.
+  bool get _isInPlaylist =>
+      parentItem != null &&
+      BaseItemDtoType.fromItem(parentItem!) == BaseItemDtoType.playlist &&
+      baseItem.playlistItemId != null;
+
   @override
-  bool get isVisible => parentItem != null && !FinampSettingsHelper.finampSettings.isOffline;
+  bool get isVisible => _isInPlaylist && !FinampSettingsHelper.finampSettings.isOffline;
 }

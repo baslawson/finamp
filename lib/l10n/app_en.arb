@@ -5739,6 +5739,8 @@
     "settingsSyncRemoveButton": "Remove",
     "settingsSyncWithKeys": "Include logins and keys",
     "settingsSyncWithKeysSubtitle": "Scrobbling logins and the keys for AI and concerts. Off: this device neither sends nor takes them.",
+  "queueSourceGone": "That list isn't on Home any more.",
+  "settingsSyncOthersKeys": "The logins and AI keys on this device were set up with another account. Turn this on to sync them with this account too. Any that this account already synced come back instead.",
     "settingsSyncWithHistory": "Combine listening history",
     "settingsSyncWithHistorySubtitle": "Year in Music, Radio, mixes and \"Don't repeat songs\" then know what you play and skip on all your devices. What's already combined stays when you turn this off.",
     "settingsSyncChooseTitle": "Settings are already synced",

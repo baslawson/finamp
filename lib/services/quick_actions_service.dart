@@ -1,3 +1,4 @@
+import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:collection/collection.dart';
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/extensions/localizations.dart';
@@ -83,10 +84,11 @@ class QuickActionsService {
         {
           final currentQueue = queueService.getQueue();
           final currentQueueSource = currentQueue.trackCount == 0 ? null : currentQueue.source;
-          final queuesBox = Hive.box<FinampStorableQueueInfo>("Queues");
-          var queueMap = queuesBox.toMap();
-          var queueList = queueMap.values.toList();
-          queueList.sort((x, y) => y.creation - x.creation);
+          final latest = Hive.box<FinampStorableQueueInfo>("Queues").get("latest");
+          final queueList = [
+            if (latest != null && latest.isFor(GetIt.instance<FinampUserHelper>().currentUser?.id)) latest,
+            ...QueueService.savedQueues(),
+          ];
           // We will define the previous queue as the latest real stored queue with a different source.
           // This should hopefully make the button more useful by avoiding loading different versions of the
           // same queue from previous app sessions.  If the user wants one of those for some reason, they can just

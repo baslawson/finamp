@@ -18,6 +18,8 @@ class _Sync extends ChangeNotifier implements SettingsSyncService {
   @override
   bool withKeys = true;
   @override
+  bool othersKeys = false;
+  @override
   int waiting = 0;
   @override
   int leftOut = 0;

@@ -29,7 +29,8 @@ class SettingsSyncScreen extends StatefulWidget {
 class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
   late final _service = widget.service ?? SettingsSyncService.instance;
   bool _busy = false;
-  bool _withKeys = true, _withHistory = true;
+  bool? _withKeys;
+  bool _withHistory = true;
 
   @override
   void initState() {
@@ -123,7 +124,7 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
     });
   }
 
-  bool get _keysWanted => _service.enabled ? _service.withKeys : _withKeys;
+  bool get _keysWanted => _service.enabled ? _service.withKeys : _withKeys ?? _service.withKeys;
 
   bool get _historyWanted => _service.enabled ? _service.withHistory : _withHistory;
 
@@ -172,7 +173,11 @@ class _SettingsSyncScreenState extends State<SettingsSyncScreen> {
             Padding(padding: const EdgeInsets.all(16), child: Text(context.l10n.settingsSyncExplanation)),
             SwitchListTile(
               title: Text(context.l10n.settingsSyncWithKeys),
-              subtitle: Text(context.l10n.settingsSyncWithKeysSubtitle),
+              subtitle: Text(
+                _service.othersKeys && !_keysWanted
+                    ? context.l10n.settingsSyncOthersKeys
+                    : context.l10n.settingsSyncWithKeysSubtitle,
+              ),
               value: _keysWanted,
               onChanged: _busy
                   ? null

@@ -872,4 +872,236 @@ void main() {
       expect(synced(key), isFalse, reason: key);
     }
   });
+
+  group("another account's", () {
+    final other = sha256.convert(utf8.encode("server:you")).toString();
+
+    /// The phone's next user.
+    void switchTo(String id) => phone
+      ..user = (pretendUser()..id = id)
+      ..account = sha256.convert(utf8.encode("server:$id")).toString();
+
+    test("logins and keys aren't synced, unless this one chooses to", () async {
+      await phone.prefs.setString("aiApiKey_gemini", "mine");
+      await phone.sync.sync();
+      expect(await phone.prefs.getString(SettingsSyncService.keysAccount), contains(syncAccount));
+      expect(phone.sync.withKeys, isTrue);
+
+      switchTo("you");
+      expect(phone.account, other);
+      await phone.sync.sync();
+      expect((phone.sync.withKeys, phone.sync.othersKeys), (false, true), reason: "off until it's turned on");
+      await phone.sync.start(syncPassword, withKeys: phone.sync.withKeys);
+      await phone.sync.sync(force: true);
+      tablet.account = other;
+      tablet.user = phone.user;
+      await tablet.use();
+      await tablet.sync.join(syncPassword, withKeys: true);
+      await tablet.restart();
+      expect(await tablet.prefs.getString("aiApiKey_gemini"), null);
+
+      await phone.use();
+      await phone.sync.setWithKeys(true);
+      expect((phone.sync.withKeys, phone.sync.othersKeys), (true, false));
+      await bring(phone, tablet);
+      expect(await tablet.prefs.getString("aiApiKey_gemini"), "mine");
+    });
+
+    Future<Map<String, Object?>> keys(PretendDevice device) =>
+        device.prefs.getAll(allowList: {"aiApiKey_gemini", "aiApiKey_groq", "aiApiKey_mistral"});
+
+    for (final (what, others) in [
+      ("changed and added", {"aiApiKey_gemini": "theirs", "aiApiKey_mistral": "new"}),
+      ("removed", <String, String>{}),
+    ]) {
+      test("logins they $what while this one was away aren't sent as its own", () async {
+        const own = {"aiApiKey_gemini": "first", "aiApiKey_groq": "second"};
+        for (final MapEntry(:key, :value) in own.entries) {
+          await phone.prefs.setString(key, value);
+        }
+        await together();
+
+        switchTo("you");
+        await phone.sync.sync();
+        await phone.prefs.clear(allowList: own.keys.toSet());
+        for (final MapEntry(:key, :value) in others.entries) {
+          await phone.prefs.setString(key, value);
+        }
+        await phone.sync.sync();
+
+        phone.account = syncAccount;
+        phone.user = pretendUser();
+        await bring(phone, tablet);
+        expect(await keys(tablet), own);
+        await phone.use();
+        await phone.restart();
+        // Of this one's the hub's come back. What only they have stays here, once there are others' on the phone.
+        expect(await keys(phone), {...own, if (others.isNotEmpty) "aiApiKey_mistral": "new"});
+        await bring(phone, tablet);
+        expect(await keys(tablet), own);
+      });
+    }
+
+    test("logins don't replace this one's when it turns them on", () async {
+      await phone.prefs.setString("aiApiKey_gemini", "first");
+      await together();
+      // They took the last one out, and set up theirs.
+      switchTo("you");
+      await phone.prefs.clear(allowList: {"aiApiKey_gemini"});
+      await phone.sync.sync();
+      await phone.prefs.setString("aiApiKey_gemini", "theirs");
+      await phone.prefs.setString("aiApiKey_mistral", "new");
+      await phone.sync.sync();
+
+      phone.account = syncAccount;
+      phone.user = pretendUser();
+      await bring(phone, tablet);
+      expect(await keys(tablet), {"aiApiKey_gemini": "first"});
+      await phone.use();
+      expect(phone.sync.othersKeys, isTrue);
+      await phone.sync.setWithKeys(true);
+      await bring(phone, tablet);
+      expect(await keys(tablet), {"aiApiKey_gemini": "first", "aiApiKey_mistral": "new"});
+      await phone.use();
+      await phone.restart();
+      expect(await keys(phone), {"aiApiKey_gemini": "first", "aiApiKey_mistral": "new"});
+    });
+
+    test("logins aren't taken for this one's when its sync is only turned on afterwards", () async {
+      await phone.prefs.setString("aiApiKey_gemini", "first");
+      await phone.sync.sync();
+      switchTo("you");
+      await phone.prefs.setString("aiApiKey_gemini", "theirs");
+      await phone.sync.sync();
+      phone.account = syncAccount;
+      phone.user = pretendUser();
+      await phone.sync.sync();
+      expect((phone.sync.withKeys, phone.sync.othersKeys), (false, true));
+      await phone.sync.sync();
+      expect(phone.sync.withKeys, isFalse);
+      await phone.sync.start(syncPassword, withKeys: phone.sync.withKeys);
+      await tablet.use();
+      await tablet.sync.join(syncPassword, withKeys: true);
+      await tablet.restart();
+      expect(await keys(tablet), isEmpty);
+    });
+
+    test("logins changed just before logging out are whose they are", () async {
+      await phone.prefs.setString("aiApiKey_gemini", "first");
+      await phone.prefs.setString("aiApiKey_groq", "second");
+      await together();
+      // This one changes one, and the other removes one: neither waits for a sync.
+      await phone.use();
+      await phone.prefs.setString("aiApiKey_gemini", "changed");
+      await phone.sync.leaving();
+      switchTo("you");
+      await phone.sync.leaving();
+      phone.account = syncAccount;
+      phone.user = pretendUser();
+      await bring(phone, tablet);
+      expect(await keys(tablet), {"aiApiKey_gemini": "changed", "aiApiKey_groq": "second"});
+
+      await phone.use();
+      await phone.sync.leaving();
+      switchTo("you");
+      await phone.prefs.clear(allowList: {"aiApiKey_groq"});
+      await phone.sync.leaving();
+      phone.account = syncAccount;
+      phone.user = pretendUser();
+      await bring(phone, tablet);
+      expect(await keys(tablet), {"aiApiKey_gemini": "changed", "aiApiKey_groq": "second"});
+    });
+
+    test("logins of the next one stay out of a sync that was still going on", () async {
+      await phone.prefs.setString("aiApiKey_gemini", "first");
+      await together();
+      await phone.use();
+      await phone.prefs.setString("aiApiKey_groq", "second");
+      // The hub is slow: this one is logged out, and the next one in, before it answers. And it has to be done again.
+      hub.beforeSave = () async {
+        await phone.sync.leaving();
+        switchTo("you");
+        await phone.prefs.setString("aiApiKey_gemini", "theirs");
+        hub.revision++;
+      };
+      await expectLater(phone.sync.sync(force: true), throwsStateError);
+      await phone.sync.sync();
+      phone.account = syncAccount;
+      phone.user = pretendUser();
+      await bring(phone, tablet);
+      expect((await keys(tablet))["aiApiKey_gemini"], "first");
+    });
+
+    test("logins of the next one aren't taken for this one's by a sync that read the playlists before", () async {
+      await phone.prefs.setString("aiApiKey_gemini", "first");
+      await together();
+      await phone.use();
+      Future<void>? changed;
+      phone.playlistsRead = () {
+        phone.playlistsRead = null;
+        switchTo("you");
+        changed = phone.prefs.setString("aiApiKey_gemini", "theirs");
+      };
+      await expectLater(phone.sync.sync(force: true), throwsStateError);
+      await changed!;
+      await phone.sync.sync();
+      phone.account = syncAccount;
+      phone.user = pretendUser();
+      await bring(phone, tablet);
+      expect(await keys(tablet), {"aiApiKey_gemini": "first"});
+    });
+
+    test("visit changes nothing when they leave the logins as they are", () async {
+      await phone.prefs.setString("aiApiKey_gemini", "first");
+      await together();
+      switchTo("you");
+      await phone.sync.sync();
+      phone.account = syncAccount;
+      phone.user = pretendUser();
+      await phone.sync.sync();
+      await phone.prefs.setString("aiApiKey_gemini", "second");
+      await bring(phone, tablet);
+      expect(await keys(tablet), {"aiApiKey_gemini": "second"});
+    });
+
+    test("smart playlists stay out of it, and stay", () async {
+      phone.write(
+        "smart_playlists.json",
+        '[{"id":"1","name":"Mine","userId":"me"},{"id":"2","name":"Theirs","userId":"you"},{"id":"3","name":"Old"}]',
+      );
+      await together();
+      List<String> names(PretendDevice device) => [
+        for (final rules in jsonDecode(device.file("smart_playlists.json").readAsStringSync()) as List)
+          (rules as Map)["name"] as String,
+      ]..sort();
+      expect(names(tablet), ["Mine", "Old"]);
+      tablet.write("smart_playlists.json", '[{"id":"1","name":"Renamed","userId":"me"}]');
+      await bring(tablet, phone);
+      expect(names(phone), ["Renamed", "Theirs"]);
+    });
+
+    test("smart playlists an earlier version put on the hub aren't taken over", () async {
+      phone.write("smart_playlists.json", '[{"id":"1","name":"Mine"},{"id":"2","name":"Theirs","userId":"you"}]');
+      // Whose they are can't be told then, as before.
+      phone.user = pretendUser()..id = "you";
+      await together();
+      expect(tablet.file("smart_playlists.json").readAsStringSync(), allOf(contains("Mine"), isNot(contains("Theirs"))));
+      phone.user = pretendUser();
+      await bring(tablet, phone);
+      expect(phone.file("smart_playlists.json").readAsStringSync(), contains("Theirs"), reason: "nor removed");
+    });
+  });
+
+  test("it's known which smart playlists were changed or removed elsewhere", () async {
+    phone.write("smart_playlists.json", '[{"id":"1","name":"A"},{"id":"2","name":"B"},{"id":"3","name":"C"}]');
+    await together();
+    await tablet.use();
+    tablet.write("smart_playlists.json", '[{"id":"1","name":"Renamed"},{"id":"3","name":"C","lastSync":9}]');
+    await tablet.sync.sync(force: true);
+    await phone.use();
+    await phone.sync.sync(force: true);
+    expect([for (final id in ["1", "2", "3"]) phone.sync.isPlaylistOutdated(id)], [true, true, false]);
+    await phone.restart();
+    expect([for (final id in ["1", "2", "3"]) phone.sync.isPlaylistOutdated(id)], [false, false, false]);
+  });
 }

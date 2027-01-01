@@ -134,6 +134,8 @@ class SettingsBackupService {
     "version_history",
     // Tells this phone apart from the user's others in the server hub's sync.
     "hub.device",
+    // Whose the logins and keys on this phone are.
+    "settingsKeysAccount",
     "skipsDevice",
     // Today's count of AI requests, and which AI failed lately.
     "aiUsage",

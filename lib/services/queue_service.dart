@@ -496,28 +496,34 @@ class QueueService {
       withPosition ? _audioHandler.playbackPosition.inMilliseconds : null,
       playbackOrder,
       shuffleIndices,
+      userId: _currentUserId,
     );
     _queuesBox.put("latest", info);
     return info;
   }
 
-  /// Returns the saved queue history (excluding the live "latest" queue),
-  /// newest first.
-  List<FinampStorableQueueInfo> getRecentQueueHistory() {
-    final queueMap = _queuesBox.toMap();
-    queueMap.remove("latest");
-    final queueList = queueMap.values.toList();
-    queueList.sort((x, y) => y.creation - x.creation);
-    return queueList;
+  static String? get _currentUserId =>
+      GetIt.instance.isRegistered<FinampUserHelper>() ? GetIt.instance<FinampUserHelper>().currentUser?.id : null;
+
+  /// The queue that was playing last, if that was the current user's.
+  FinampStorableQueueInfo? get _latestSavedQueue {
+    final latest = _queuesBox.get("latest");
+    return latest?.isFor(_currentUserId) ?? false ? latest : null;
   }
+
+  /// The current user's saved queues (excluding the live "latest" queue), newest first.
+  static List<FinampStorableQueueInfo> savedQueues() => [
+    for (final MapEntry(:key, :value) in Hive.box<FinampStorableQueueInfo>("Queues").toMap().entries)
+      if (key != "latest" && value.isFor(_currentUserId)) value,
+  ]..sort((x, y) => y.creation - x.creation);
 
   /// Startup queue restore, called once from main().
   Future<void> performInitialQueueLoad() async {
     if (_savedQueueState != SavedQueueState.preInit) return;
     try {
       _savedQueueState = SavedQueueState.init;
-      archiveSavedQueue(inInit: true);
-      var info = _queuesBox.get("latest");
+      archiveSavedQueue(always: true);
+      var info = _latestSavedQueue;
       if (info != null) {
         var keys = _queuesBox.values.map((x) => DateTime.fromMillisecondsSinceEpoch(x.creation)).toList();
         keys.sort();
@@ -557,7 +563,7 @@ class QueueService {
       if (_savedQueueState == SavedQueueState.failed) {
         await retryQueueLoad(stillPlaying: stillWanted);
       } else if (_savedQueueState == SavedQueueState.pendingSave) {
-        final info = _queuesBox.get("latest");
+        final info = _latestSavedQueue;
         if (info != null) {
           await loadSavedQueue(info, stillPlaying: stillWanted);
         }
@@ -578,8 +584,9 @@ class QueueService {
   /// Push latest queue into history if it is not empty and not a duplicate.
   /// If the caller is setting the queue state to saving, that should generally
   /// occur after this is called.
-  void archiveSavedQueue({bool inInit = false}) {
-    if (_savedQueueState == SavedQueueState.saving || inInit) {
+  /// Keeps the last queue among the saved ones, unless what's playing isn't saved yet. [always]: it was just saved.
+  void archiveSavedQueue({bool always = false}) {
+    if (_savedQueueState == SavedQueueState.saving || always) {
       var latest = _queuesBox.get("latest");
       if (latest != null && latest.trackCount != 0) {
         _queuesBox.put(latest.creation.toString(), latest);
@@ -607,7 +614,9 @@ class QueueService {
     }
     _queueServiceLogger.info("Loading stored queue: $info");
 
-    SavedQueueState finalState = SavedQueueState.failed;
+    final before = _savedQueueState;
+    // A queue that can't be loaded again plays on as it is.
+    SavedQueueState finalState = isReload ? before : SavedQueueState.failed;
     try {
       _savedQueueState = SavedQueueState.loading;
       if (info.trackCount == 0) {
@@ -732,6 +741,7 @@ class QueueService {
       }
 
       if (loadedTracks > 0) {
+        finalState = SavedQueueState.failed;
         await _replaceWholeQueue(
           isRestoredQueue: true,
           stillPlaying: stillPlaying,
@@ -757,7 +767,9 @@ class QueueService {
         // After loading queue, do not begin overwriting latest until the user modifies
         // the queue or begins playback.  This prevents saving unused queues that
         // had loading errors or were immediately overwritten.
-        finalState = SavedQueueState.pendingSave;
+        // One that was played already still counts as that after a reload.
+        // Not without its songs: an empty queue would be saved over it.
+        finalState = isReload && _audioHandler.audioSources.isNotEmpty ? before : SavedQueueState.pendingSave;
 
         if (droppedTracks > 0) {
           GlobalSnackbar.message((scaffold) => AppLocalizations.of(scaffold)!.queueRestoreError(droppedTracks));
@@ -1486,7 +1498,7 @@ class QueueService {
 
     _saveCurrentQueue(withPosition: true);
     if (archiveQueue) {
-      archiveSavedQueue();
+      archiveSavedQueue(always: true);
     }
 
     var info = _queuesBox.get("latest");
@@ -2183,16 +2195,8 @@ class QueueService {
   }
 
   Future<void> clearNextUp() async {
-    int adjustedQueueIndex = getActualIndexByLinearIndex(_currentQueueIndex);
-
-    // remove all items from Next Up
-    if (_queueNextUp.isNotEmpty) {
-      await _audioHandler.removeFinampQueueItemRange(
-        adjustedQueueIndex + 1,
-        adjustedQueueIndex + 1 + _queueNextUp.length,
-      );
-      _queueNextUp.clear();
-    }
+    // Shuffled, they aren't next to each other in the player.
+    await _removeFromPlayer(List.of(_queueNextUp));
 
     _buildQueueFromNativePlayerQueue(); // update internal queues
   }

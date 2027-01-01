@@ -107,6 +107,9 @@ class PretendDevice {
   int build = 320;
   String account = syncAccount;
   FinampUser user = pretendUser();
+
+  /// Called whenever a sync has read the smart playlists.
+  void Function()? playlistsRead;
   Map<String, Object?> alarm = {"enabled": false, "hour": 7, "minute": 0, "days": 0};
   bool alarmFails = false;
 
@@ -129,7 +132,10 @@ class PretendDevice {
     connect: () async => hub.request,
     connectAtStart: (user) async => hub.request,
     account: () => account,
-    storedUser: () => user,
+    storedUser: () {
+      playlistsRead?.call();
+      return user;
+    },
     appBuild: () async => build,
     now: () => syncTime,
   );

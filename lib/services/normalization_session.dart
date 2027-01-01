@@ -80,5 +80,8 @@ class NormalizationSession {
   void retain(String server, Set<String> playbackIds) =>
       _snapshots.removeWhere((key, _) => key.$1 != server || !playbackIds.contains(key.$2));
 
+  /// For a playback that hasn't begun, so it's decided again.
+  void forget(String server, String playbackId) => _snapshots.remove((server, playbackId));
+
   void clear() => _snapshots.clear();
 }

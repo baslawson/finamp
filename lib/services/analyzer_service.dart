@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:finamp/models/finamp_models.dart';
+import 'package:finamp/services/finamp_user_helper.dart';
+import 'package:get_it/get_it.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
@@ -115,6 +118,9 @@ class AnalyzerService {
   static const _urlKey = "analyzerUrl";
   static const _tokenKey = "analyzerToken";
 
+  /// Which Jellyfin server it was set up with: its "id" and "addresses".
+  static const _serverKey = "analyzerServer";
+
   /// The most IDs /analysis processes per request, matching analyzer/app.py.
   static const analysisBatchSize = 2000;
 
@@ -137,13 +143,32 @@ class AnalyzerService {
     if (trimmed.isEmpty) {
       await prefs.remove(_urlKey);
       await prefs.remove(_tokenKey);
+      await prefs.remove(_serverKey);
     } else {
       await prefs.setString(_urlKey, trimmed);
       await prefs.setString(_tokenKey, token.trim());
+      final user = GetIt.instance.isRegistered<FinampUserHelper>()
+          ? GetIt.instance<FinampUserHelper>().currentUser
+          : null;
+      await (user == null ? prefs.remove(_serverKey) : prefs.setString(_serverKey, user.serverId));
     }
     _url = trimmed.isEmpty ? null : trimmed;
     _token = token.trim();
     configurationChanges.add(null);
+  }
+
+  /// Whether it's the analyzer of [user]'s server, which may have [user]'s login. An account on another server doesn't
+  /// go there. Set up before this was kept, it belongs to the first account that asks.
+  static Future<bool> isFor(FinampUser user) async {
+    final prefs = SharedPreferencesAsync();
+    final kept = await prefs.getString(_serverKey);
+    if (kept == null) {
+      await prefs.setString(_serverKey, user.serverId);
+      return true;
+    }
+    // Not by address: servers in different homes can have the same one. A server that was set up anew has another ID;
+    // the analyzer's address is then to be saved once more.
+    return kept == user.serverId;
   }
 
   static Future<bool> isConfigured() async => (await getSettings()).url != null;

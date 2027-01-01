@@ -101,7 +101,7 @@ class GenreMix {
     if (source.type == QueueItemSourceType.radio) {
       // The genres Radio picked the song for; ones queued before they were kept go by Radio's genres now.
       if (source.genreMix case final picked?) return picked.isEmpty ? null : picked;
-      final genres = (await RadioPreferencesStore.load()).genres;
+      final genres = (await RadioPreferencesStore.forStation(source.djStationId)).genres;
       return genres.isEmpty ? null : radioGenreName(genres);
     }
     final name = source.name.pretranslatedName;

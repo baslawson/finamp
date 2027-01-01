@@ -71,6 +71,14 @@ abstract class SortAndFilterController {
 
   ResolvedSortConfig resolveConfig() => GetIt.instance<ProviderContainer>().read(resolveSortProvider(this));
 
+  /// Shows the whole list again. Of one genre or artist, as that's what the list is of.
+  void resetFilters() => _updateConfiguration(_config.copyWith(filters: _unfiltered));
+
+  Set<ItemFilter> get _unfiltered => {
+    for (final filter in _config.filters)
+      if (const {ItemFilterType.genreFilter, ItemFilterType.artistFilter}.contains(filter.type)) filter,
+  };
+
   factory SortAndFilterController.trackSettings(ContentType contentType) =>
       TrackingSortAndFilterController(contentType: contentType);
 
@@ -82,6 +90,9 @@ abstract class SortAndFilterController {
 }
 
 extension type const ResolvedSortConfig._(SortAndFilterConfiguration config) implements SortAndFilterConfiguration {
+  /// A random order, which every kind of list has, also offline.
+  ResolvedSortConfig get shuffled => ResolvedSortConfig._(config.copyWith(sortBy: SortBy.random));
+
   ResolvedSortConfig copyWithSearch(String? searchQuery) {
     return ResolvedSortConfig._(config.copyWith(searchQuery: searchQuery));
   }
@@ -180,6 +191,19 @@ class TrackingSortAndFilterController extends SortAndFilterController {
         );
       }
     }
+  }
+
+  @override
+  void resetFilters() {
+    final settings = FinampSettingsHelper.finampSettings;
+    // The order is kept in the settings, and stays.
+    _updateConfiguration(
+      _config.copyWith(
+        filters: _unfiltered,
+        sortBy: settings.tabSortBy[_type],
+        sortOrder: settings.tabSortOrder[_type],
+      ),
+    );
   }
 
   @override

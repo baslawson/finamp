@@ -556,6 +556,9 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       unawaited(_refreshNormalization());
     });
 
+    _player.sequenceStateStream.listen((_) => _normalizeAhead());
+    LoudnessCache.instance.changes.stream.listen((_) => _normalizeAhead(measured: true));
+
     // Re-evaluate intentional album playback when the queue context changes.
     mediaItem.listen((currentTrack) {
       _applyVolumeNormalization(currentTrack);
@@ -952,35 +955,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     _audioServiceBackgroundTaskLogger.info(
       "play() start: disableFade=$disableFade, playing=${_player.playing}, fadeDirection=${fadeState.value.fadeDirection}, currentIndex=${_player.currentIndex}, position=${_player.position}",
     );
-    final queueService = GetIt.instance<QueueService>();
-    if (queueService.getCurrentTrack() == null) {
-      _audioServiceBackgroundTaskLogger.info(
-        "play() received with no current item, awaiting saved-queue restore before starting playback",
-      );
-      bool queueAvailable;
-      try {
-        queueAvailable = await _savedQueueResume.resume(
-          (stillWanted) => queueService.ensureQueueLoaded(stillWanted: stillWanted),
-          onNoConnection: () {
-            // Off screen it would wait for the app to open, and be out of date by then.
-            if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
-            GlobalSnackbar.message(
-              (_) => "Couldn't load your queue without a connection. Press play again once you're back online",
-            );
-          },
-        );
-      } catch (e) {
-        _audioServiceBackgroundTaskLogger.warning("Saved-queue restore failed while handling remote play command: $e");
-        queueAvailable = audioSources.isNotEmpty;
-      }
-
-      if (!queueAvailable) {
-        _audioServiceBackgroundTaskLogger.info(
-          "No saved queue to resume, or the press was cancelled meanwhile, ignoring play() command",
-        );
-        return;
-      }
-    }
+    if (GetIt.instance<QueueService>().getCurrentTrack() == null && !await _restoreSavedQueue()) return;
     if (_shouldIgnorePlayPauseAfterRecentSkip) {
       return;
     }
@@ -999,6 +974,48 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       return _player.play();
     }
   }
+
+  /// For a button pressed with no current song: waits for the saved queue to be restored. Whether there is something to
+  /// play now, and the press still stands.
+  Future<bool> _restoreSavedQueue() async {
+    final queueService = GetIt.instance<QueueService>();
+    _audioServiceBackgroundTaskLogger.info("Button pressed with no current item, awaiting saved-queue restore");
+    bool queueAvailable;
+    try {
+      queueAvailable = await _savedQueueResume.resume(
+        (stillWanted) => queueService.ensureQueueLoaded(stillWanted: stillWanted),
+        onNoConnection: () {
+          // Off screen it would wait for the app to open, and be out of date by then.
+          if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+          GlobalSnackbar.message(
+            (_) => "Couldn't load your queue without a connection. Press play again once you're back online",
+          );
+        },
+      );
+    } catch (e) {
+      _audioServiceBackgroundTaskLogger.warning("Saved-queue restore failed while handling a remote command: $e");
+      queueAvailable = audioSources.isNotEmpty;
+    }
+    if (!queueAvailable) {
+      _audioServiceBackgroundTaskLogger.info("No saved queue to resume, or the press was cancelled meanwhile");
+    }
+    return queueAvailable;
+  }
+
+  /// Next or Previous with no current song, as from the widget or a headset after Android closed the app. With Finamp+
+  /// off screen they mean music, like Play does.
+  Future<void> _skipInSavedQueue(Future<void> Function() skip) async {
+    final plays = WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed;
+    if (!await _restoreSavedQueue() || GetIt.instance<QueueService>().getCurrentTrack() == null) return;
+    await skip();
+    if (!plays || _player.playing) return;
+    // This play goes with the skip.
+    _lastSkipCommandAt = null;
+    unawaited(play());
+  }
+
+  bool get _hasNoQueue =>
+      GetIt.instance.isRegistered<QueueService>() && GetIt.instance<QueueService>().getCurrentTrack() == null;
 
   double get speed => _player.speed;
 
@@ -1271,6 +1288,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
 
   @override
   Future<void> skipToPrevious({bool forceSkip = false}) async {
+    if (_hasNoQueue) return _skipInSavedQueue(() => skipToPrevious(forceSkip: forceSkip));
     await CrossfadeService.interruptTempoMatching();
     _audioServiceBackgroundTaskLogger.fine(
       "skipToPrevious() start: forceSkip=$forceSkip, playing=${_player.playing}, fadeDirection=${fadeState.value.fadeDirection}, hasPrevious=${_player.hasPrevious}, loopMode=${_player.loopMode}, currentIndex=${_player.currentIndex}, position=${_player.position}",
@@ -1352,7 +1370,14 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
 
   /// Seeks, also while waiting for a connection: the player has nothing loaded then and would ignore it.
   Future<void> _seek(Duration? position, {int? index}) async {
-    if (!_connection.active) return _player.seek(position, index: index);
+    if (!_connection.active) {
+      final jumps = index != null && index != _player.currentIndex;
+      if (jumps) unawaited(_normalizeBeforeSeek(index));
+      await _player.seek(position, index: index);
+      // The player ignores a jump while it's loading.
+      if (jumps && _player.currentIndex != index) _applyVolumeNormalization(_normalizingTrack);
+      return;
+    }
     final target = _player.sequenceState.sequence.elementAtOrNull(index ?? _selectedIndex ?? 0)?.tag;
     if (target is! FinampQueueItem) return;
     _connection.redirect(target.id, position ?? Duration.zero);
@@ -1542,6 +1567,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
 
   @override
   Future<void> skipToNext() async {
+    if (_hasNoQueue) return _skipInSavedQueue(skipToNext);
     await CrossfadeService.interruptTempoMatching();
     _audioServiceBackgroundTaskLogger.fine(
       "skipToNext() start: playing=${_player.playing}, fadeDirection=${fadeState.value.fadeDirection}, hasNext=${_player.hasNext}, loopMode=${_player.loopMode}, currentIndex=${_player.currentIndex}, position=${_player.position}",
@@ -1892,6 +1918,10 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
 
   MediaItem? _normalizingTrack;
   final _normalizingPlayers = <String, MediaItem>{};
+
+  /// Android gains are applied to the sound itself; tests elsewhere can ask for that too.
+  @visibleForTesting
+  static bool normalizesNatively = Platform.isAndroid;
   static const _normalizationChannel = MethodChannel('com.ryanheise.just_audio.methods');
   (bool, int, VolumeNormalizationMode) get _normalizationSettings {
     final settings = FinampSettingsHelper.finampSettings;
@@ -1957,18 +1987,75 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
 
   /// Each Android player gets its own gain before the crossfade mixer.
   Future<void> configureNormalization(String id, MediaItem track) async {
-    if (!Platform.isAndroid) return;
+    if (!normalizesNatively) return;
     _normalizingPlayers[id] = track;
     try {
-      final snapshot = _normalizationFor(track);
+      final main = id == _player.platformId;
+      final next = main ? _trackAfter(track) : null;
+      if (main) _normalizedAhead = next;
       await _normalizationChannel.invokeMethod<void>('setNormalization', {
         'id': id,
-        'enabled': snapshot.enabled,
-        'gainDb': snapshot.gainDb,
-        'headroomDb': snapshot.headroomDb,
+        ..._normalizationSent(track),
+        if (!main) 'track': null,
+        // Its first part is processed before it's heard, which is when this hears of it.
+        if (next != null) 'next': _normalizationSent(next),
       });
     } catch (error) {
       _volumeNormalizationLogger.warning('Could not configure PCM normalization', error);
+    }
+  }
+
+  Map<String, Object?> _normalizationSent(MediaItem track) {
+    final snapshot = _normalizationFor(track);
+    return {
+      'track': track.id,
+      'enabled': snapshot.enabled,
+      'gainDb': snapshot.gainDb,
+      'headroomDb': snapshot.headroomDb,
+    };
+  }
+
+  /// What the player goes on to by itself after [track], if that's the one it plays.
+  MediaItem? _trackAfter(MediaItem track) {
+    return _trackAt(_player.currentIndex)?.id == track.id ? _trackAt(_player.nextIndex) : null;
+  }
+
+  MediaItem? _trackAt(int? index) => switch (index == null ? null : _player.sequence.elementAtOrNull(index)?.tag) {
+    FinampQueueItem(:final item) => item,
+    _ => null,
+  };
+
+  /// The next song whose volume the player knows already.
+  MediaItem? _normalizedAhead;
+
+  /// After a change to what comes next, or ([measured]) to what's known about its loudness.
+  void _normalizeAhead({bool measured = false}) {
+    final id = _player.platformId, track = _normalizingTrack;
+    if (!normalizesNatively || id == null || track == null) return;
+    // Another song just started: the event about that follows.
+    if (_trackAt(_player.currentIndex)?.id != track.id) return;
+    final next = _trackAfter(track);
+    if (next?.id == _normalizedAhead?.id && !measured) return;
+    // Nothing of it was heard yet, so a better measurement still counts. Not with a crossfade, which has its own copy.
+    if (next != null && next.id != track.id && !_normalizingPlayers.values.any((other) => other.id == next.id)) {
+      NormalizationSession.playback.forget(_loudnessNamespace, next.id);
+    }
+    unawaited(configureNormalization(id, track));
+    _retainNormalization();
+  }
+
+  /// The song at [index] is about to be jumped to: it starts with its own volume.
+  Future<void> _normalizeBeforeSeek(int index) async {
+    final id = _player.platformId;
+    final target = _trackAt(index);
+    if (!normalizesNatively || id == null || target == null) return;
+    try {
+      await _normalizationChannel.invokeMethod<void>('normalizationBeforeSeek', {
+        'id': id,
+        ..._normalizationSent(target),
+      });
+    } catch (error) {
+      _volumeNormalizationLogger.warning('Could not set the volume before a jump', error);
     }
   }
 
@@ -1979,6 +2066,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
 
   void _retainNormalization() => NormalizationSession.playback.retain(_loudnessNamespace, {
     if (_normalizingTrack != null) _normalizingTrack!.id,
+    if (_normalizedAhead != null) _normalizedAhead!.id,
     ..._normalizingPlayers.values.map((track) => track.id),
   });
 
@@ -1996,7 +2084,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       unawaited(_volume.setReplayGainVolume(1));
       return;
     }
-    if (Platform.isAndroid) {
+    if (normalizesNatively) {
       unawaited(_volume.setReplayGainVolume(1));
       final id = _player.platformId;
       if (id != null) unawaited(configureNormalization(id, currentTrack));

@@ -117,9 +117,12 @@ class ServerSyncService {
       final hub = await ServerHubService.connect();
       if (hub == null) return;
       if (_account != hub.scope) {
-        if (_account != null) _historySince = DateTime.now();
+        if (_account != null) {
+          _historySince = DateTime.now();
+          // Another account's: what was played there isn't this one's queue.
+          _sentClaim = _claim;
+        }
         _account = hub.scope;
-        _sentClaim = _claim; // Restoring a paused queue is not a transfer.
         _uploads.clear();
         _config.clear();
       }

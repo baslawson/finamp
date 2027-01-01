@@ -93,9 +93,11 @@
     </receiver>
 
     <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
-    <service android:name=".MusicAlarmService" android:foregroundServiceType="mediaPlayback" android:exported="false" />
-    <receiver android:name=".MusicAlarmReceiver" android:exported="false">
+    <service android:name=".MusicAlarmService" android:foregroundServiceType="mediaPlayback" android:exported="false" android:directBootAware="true" />
+    <!-- Also on a phone that restarted and wasn't unlocked since. -->
+    <receiver android:name=".MusicAlarmReceiver" android:exported="false" android:directBootAware="true">
       <intent-filter>
+        <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
         <action android:name="android.intent.action.BOOT_COMPLETED" />
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
         <action android:name="android.intent.action.TIME_SET" />

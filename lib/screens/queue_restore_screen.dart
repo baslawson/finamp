@@ -1,7 +1,6 @@
 import 'package:finamp/components/finamp_app_bar_back_button.dart';
 import 'package:finamp/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
-import 'package:get_it/get_it.dart';
 
 import '../components/QueueRestoreScreen/queue_restore_tile.dart';
 import '../services/queue_service.dart';
@@ -13,7 +12,7 @@ class QueueRestoreScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final queueList = GetIt.instance<QueueService>().getRecentQueueHistory();
+    final queueList = QueueService.savedQueues();
 
     return Scaffold(
       appBar: AppBar(title: Text(AppLocalizations.of(context)!.queuesScreen), leading: FinampAppBarBackButton()),

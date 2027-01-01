@@ -19,6 +19,7 @@ import 'package:finamp/services/safe_file.dart';
 import 'package:finamp/services/skip_service.dart';
 import 'package:finamp/services/played_recently.dart';
 import 'package:finamp/services/server_health_guard.dart';
+import 'package:finamp/services/settings_sync_service.dart';
 import 'package:finamp/services/song_duplicates.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:get_it/get_it.dart';
@@ -45,6 +46,7 @@ class SmartPlaylist {
     this.size = 100,
     this.playlistId,
     this.userId,
+    this.libraryId,
     this.lastSync,
   });
 
@@ -60,8 +62,12 @@ class SmartPlaylist {
   int size;
   String? playlistId;
 
-  /// Whose playlist [playlistId] is: other accounts don't have it. Not known for those made before 1.6.110.
+  /// Whose it is, and [playlistId]: other accounts don't have that. Not known for those made before 1.6.110, or never
+  /// filled in before 1.6.118.
   String? userId;
+
+  /// The music library its songs come from. Not known until it's saved in 1.6.118 or later.
+  String? libraryId;
   DateTime? lastSync;
 
   factory SmartPlaylist.fromJson(Map<String, dynamic> json) => SmartPlaylist(
@@ -83,6 +89,7 @@ class SmartPlaylist {
     size: json["size"] as int? ?? 100,
     playlistId: json["playlistId"] as String?,
     userId: json["userId"] as String?,
+    libraryId: json["libraryId"] as String?,
     lastSync: json["lastSync"] == null ? null : DateTime.fromMillisecondsSinceEpoch(json["lastSync"] as int),
   );
 
@@ -99,6 +106,7 @@ class SmartPlaylist {
     "size": size,
     if (playlistId != null) "playlistId": playlistId,
     if (userId != null) "userId": userId,
+    if (libraryId != null) "libraryId": libraryId,
     if (lastSync != null) "lastSync": lastSync!.millisecondsSinceEpoch,
   };
 
@@ -142,6 +150,15 @@ class SmartPlaylistService {
     }
   }
 
+  /// Those of the account in use, and from before whose they are was kept.
+  static Future<List<SmartPlaylist>> own() async {
+    final user = GetIt.instance<FinampUserHelper>().currentUserId;
+    return [
+      for (final playlist in await load())
+        if (playlist.userId == null || playlist.userId == user) playlist,
+    ];
+  }
+
   static Future<List<SmartPlaylist>> _read() async =>
       await SafeFile.readJson(
         await _file,
@@ -166,8 +183,20 @@ class SmartPlaylistService {
   static Future<void> save(SmartPlaylist playlist) => _change((all) {
     final existing = _find(all, playlist);
     if (existing != null) playlist._takeSyncFrom(existing);
+    final user = GetIt.instance.isRegistered<FinampUserHelper>()
+        ? GetIt.instance<FinampUserHelper>().currentUser
+        : null;
+    if (playlist.playlistId == null) playlist.userId ??= user?.id;
+    // Of one that's gone it can't be filled.
+    if (user != null && _libraryOf(playlist, user) == null && (playlist.userId == null || playlist.userId == user.id)) {
+      playlist.libraryId = user.currentViewId?.raw;
+    }
     _put(all, playlist);
   });
+
+  /// The library [playlist] was made in, null if [user] doesn't have it or it isn't known.
+  static BaseItemDto? _libraryOf(SmartPlaylist playlist, FinampUser user) =>
+      playlist.libraryId == null ? null : user.views[BaseItemId(playlist.libraryId!)];
 
   static void _put(List<SmartPlaylist> all, SmartPlaylist playlist) {
     final index = all.indexWhere((existing) => existing.id == playlist.id);
@@ -268,7 +297,8 @@ class SmartPlaylistService {
   /// The tracks that currently match [playlist]'s rules, in its order.
   static Future<List<BaseItemDto>> tracks(SmartPlaylist playlist) async {
     final api = GetIt.instance<JellyfinApiHelper>();
-    final library = GetIt.instance<FinampUserHelper>().currentUser?.currentView;
+    final user = GetIt.instance<FinampUserHelper>().currentUser;
+    final library = user == null ? null : _libraryOf(playlist, user) ?? user.currentView;
 
     List<BaseItemId>? genreIds;
     if (playlist.genres.isNotEmpty) {
@@ -342,7 +372,8 @@ class SmartPlaylistService {
       ),
       ArtistSpacing.artistKey,
       keepFirst: false,
-      dropUnavoidable: true,
+      // Few artists, or one who dominates: their songs match all the same.
+      dropUnavoidable: false,
     ).take(playlist.size).toList();
   }
 
@@ -445,6 +476,11 @@ class SmartPlaylistService {
           final playlist = _find(await _read(), listed);
           final user = GetIt.instance<FinampUserHelper>().currentUserId;
           if (playlist == null || user == null || FinampSettingsHelper.finampSettings.isOffline) return;
+          // Otherwise the name and songs from before would go back in, or a playlist that was deleted be made again.
+          if (SettingsSyncService.instance.isPlaylistOutdated(playlist.id)) return;
+          // The library it was made in is gone, or isn't known: the one selected now may be another.
+          final account = GetIt.instance<FinampUserHelper>().currentUser!;
+          if (_libraryOf(playlist, account) == null && (playlist.libraryId != null || account.views.length > 1)) return;
           final lastSync = playlist.lastSync;
           if (!playlist.isSyncedFor(user) || (lastSync != null && DateTime.now().difference(lastSync) < refreshEvery)) {
             return;

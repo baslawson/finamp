@@ -70,10 +70,23 @@ public class MainMethodCallHandler implements MethodCallHandler {
         case "setNormalization": {
             Number gain = call.argument("gainDb");
             Number headroom = call.argument("headroomDb");
-            NormalizationSettings.set(call.argument("id"), Boolean.TRUE.equals(call.argument("enabled")),
-                gain == null ? 0 : gain.doubleValue(), headroom == null ? 0 : headroom.doubleValue());
+            String track = call.argument("track");
+            if (track == null) {
+                NormalizationSettings.set(call.argument("id"), Boolean.TRUE.equals(call.argument("enabled")),
+                    gain == null ? 0 : gain.doubleValue(), headroom == null ? 0 : headroom.doubleValue());
+            } else {
+                Map<String, Object> next = call.argument("next");
+                NormalizationSettings.set(call.argument("id"), track, normalization(call.arguments()),
+                    next == null ? null : (String) next.get("track"), next == null ? null : normalization(next));
+            }
             AudioPlayer player = players.get((String) call.argument("id"));
             if (player != null) player.refreshNormalizationOffload();
+            result.success(null);
+            break;
+        }
+        case "normalizationBeforeSeek": {
+            NormalizationSettings.beforeSeek(call.argument("id"), call.argument("track"),
+                normalization(call.arguments()));
             result.success(null);
             break;
         }
@@ -124,6 +137,12 @@ public class MainMethodCallHandler implements MethodCallHandler {
             result.notImplemented();
             break;
         }
+    }
+
+    private static NormalizationSettings.Value normalization(Map<String, Object> settings) {
+        Number gain = (Number) settings.get("gainDb"), headroom = (Number) settings.get("headroomDb");
+        return NormalizationSettings.value(Boolean.TRUE.equals(settings.get("enabled")),
+            gain == null ? 0 : gain.doubleValue(), headroom == null ? 0 : headroom.doubleValue());
     }
 
     void dispose() {

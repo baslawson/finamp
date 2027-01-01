@@ -40,6 +40,7 @@ class _RadioControlsScreenState extends State<RadioControlsScreen> {
     super.initState();
     _queueSubscription = _queue.getQueueStream().listen((_) {
       if (mounted) setState(() {});
+      if (!_loading && !_busy && _playingStation != _station) unawaited(_showTuning());
     });
     _load();
   }
@@ -50,9 +51,24 @@ class _RadioControlsScreenState extends State<RadioControlsScreen> {
     super.dispose();
   }
 
+  /// The saved station playing: it has a tuning of its own.
+  String? get _playingStation => _queue.getQueue().source.djStationId;
+
+  /// The one whose tuning is shown, null for Radio's.
+  String? _station;
+
+  Future<void> _showTuning() async {
+    final station = _playingStation;
+    _station = station;
+    final preferences = await RadioPreferencesStore.forStation(station);
+    if (mounted && _station == station) setState(() => _preferences = preferences);
+  }
+
   Future<void> _load() async {
     try {
-      final preferences = await RadioPreferencesStore.load(), stations = await RadioPreferencesStore.stations();
+      final station = _station = _playingStation;
+      final preferences = await RadioPreferencesStore.forStation(station),
+          stations = await RadioPreferencesStore.stations();
       final matchTime = await RadioClockSettings.load();
       final analyzer = await AnalyzerService.isConfigured();
       List<BaseItemDto> genres = [];
@@ -100,11 +116,15 @@ class _RadioControlsScreenState extends State<RadioControlsScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+    if (mounted && _playingStation != _station) await _showTuning();
   }
 
   Future<void> _apply({BaseItemDto? seed}) => _run(() async {
     final kept = context.l10n.radioRetuneQueueKept;
-    await RadioPreferencesStore.save(_preferences);
+    final station = _playingStation;
+    await (station == null
+        ? RadioPreferencesStore.save(_preferences)
+        : RadioPreferencesStore.saveForStation(station, _preferences));
     await RadioClockSettings.save(_matchTime);
     if (FinampSettingsHelper.finampSettings.radioEnabled || seed != null) {
       try {
@@ -158,9 +178,9 @@ class _RadioControlsScreenState extends State<RadioControlsScreen> {
     final missingMessage = context.l10n.radioStationMissing;
     final items = await GetIt.instance<JellyfinApiHelper>().getItems(itemIds: [station.seed.id]);
     if (items == null || items.isEmpty) throw StateError(missingMessage);
-    await RadioPreferencesStore.save(station.preferences);
-    if (mounted) setState(() => _preferences = station.preferences);
-    final preview = await radio.generateRadioPreview(items.first, radioMode: station.mode);
+    final preview = await radio.generateRadioPreview(items.first, radioMode: station.mode, tuning: station.preferences);
+    // As it was saved, also if it was changed the last time it played.
+    await RadioPreferencesStore.saveForStation(station.id, station.preferences);
     await radio.startRadioPlaybackWithTracks(
       items.first,
       station.mode,

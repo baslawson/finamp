@@ -626,6 +626,8 @@ class DownloadsService {
         Future.sync(() async {
           try {
             resetConnectionErrors();
+            // There may be room by now. If not, that's noticed and said again.
+            _fileSystemFull = false;
             _downloadsLogger.info("Attempting to restart queues.");
             if (_resyncPostponed) await _queueAutomaticResync();
             await syncBuffer.executeSyncs();
