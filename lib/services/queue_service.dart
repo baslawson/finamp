@@ -1995,8 +1995,13 @@ class QueueService {
     _buildQueueFromNativePlayerQueue();
   }
 
-  /// This function removes all upcoming radio tracks.
-  Future<void> retuneRadio({jellyfin_models.BaseItemDto? seed, bool replaceQueued = false}) async {
+  /// Takes the songs Radio chose out of the queue (or everything still to come, with [replaceQueued]) and fills it up
+  /// again, from [tracks] first: fetched before this, so a bad connection can't leave the queue empty.
+  Future<void> retuneRadio({
+    jellyfin_models.BaseItemDto? seed,
+    bool replaceQueued = false,
+    List<jellyfin_models.BaseItemDto> tracks = const [],
+  }) async {
     if (replaceQueued) archiveSavedQueue();
     if (seed != null) {
       _order.originalSource = QueueItemSource.fromBaseItem(
@@ -2008,6 +2013,7 @@ class QueueService {
     }
     await clearRadioTracks(allQueued: replaceQueued);
     _buildQueueFromNativePlayerQueue();
+    offerRadioTracks(tracks);
     await maybeAddRadioTracks();
   }
 

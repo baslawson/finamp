@@ -646,8 +646,7 @@ void _migrateDownloadLocations() {
 Future<void> _checkNewReleases() async {
   if (GetIt.instance<FinampUserHelper>().currentUser == null || FinampSettingsHelper.finampSettings.isOffline) return;
   try {
-    final result = await NewReleasesService.checkIfDue();
-    final fresh = result?.releases.where((release) => !release.upcoming).length ?? 0;
+    final fresh = (await NewReleasesService.checkIfDue()).length;
     if (fresh == 0) return;
     GlobalSnackbar.message(
       (context) => context.l10n.newReleasesFound(fresh),

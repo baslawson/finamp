@@ -1,8 +1,11 @@
 import 'package:collection/collection.dart';
+import 'package:diacritic/diacritic.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
+import 'package:finamp/services/network_status.dart';
+import 'package:flutter/foundation.dart';
 import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
 
@@ -26,8 +29,15 @@ class LibraryMatcher {
 
   static final _logger = Logger("LibraryMatcher");
 
-  /// Lower-cased [title] without featured artists, version suffixes, brackets and punctuation.
-  static String normalizeTitle(String title) => title
+  /// Lower-cased [title] without accents, featured artists, version suffixes, brackets and punctuation.
+  static String normalizeTitle(String title) => _clean(_plain(title), and: " and ", apostrophe: "");
+
+  /// [text] without accents, to compare. Not to search with: Jellyfin does that itself, and keeps an "ß".
+  static String _plain(String text) => removeDiacritics(text.replaceAll("ß", "ss").replaceAll("ẞ", "SS"));
+
+  static String _clean(String title, {required String and, required String apostrophe}) => title
+      // Accents written as characters of their own.
+      .replaceAll(RegExp(r"[\u0300-\u036f]"), "")
       .toLowerCase()
       .replaceAll(RegExp(r"[(\[].*?[)\]]"), " ")
       .replaceAll(
@@ -35,13 +45,34 @@ class LibraryMatcher {
         " ",
       )
       .replaceAll(RegExp(r"\b(feat|ft|featuring)\b.*$"), " ")
-      .replaceAll("&", " and ")
-      .replaceAll(RegExp(r"[’'`]"), "")
+      .replaceAll("&", and)
+      .replaceAll(RegExp(r"[’'`]"), apostrophe)
       .replaceAll(RegExp(r"[^\p{L}\p{N}]+", unicode: true), " ")
       .trim();
 
+  /// What to search Jellyfin for to find [title], one after the other until something fits. Jellyfin keeps names with
+  /// spaces for punctuation ("don t stop me now", "rock roll"), and a search has to be written the same.
+  @visibleForTesting
+  static List<String> searchTerms(String title) {
+    final [asStored, ...others] = spellings(title);
+    // Jellyfin matches the start of words, so fall back to fewer words for long titles.
+    return {asStored, asStored.split(" ").take(3).join(" "), ...others}.toList();
+  }
+
+  /// The ways Jellyfin may have kept [name]: "&" here may be "and" there, and the other way round.
+  static List<String> spellings(String name) {
+    final withAnd = _clean(name, and: " and ", apostrophe: " ");
+    final withoutAnd = withAnd.split(" ").where((word) => word != "and").join(" ");
+    final all = {
+      _clean(name, and: " ", apostrophe: " "),
+      withAnd,
+      withoutAnd,
+    }.where((term) => term.isNotEmpty).toList();
+    return all.isEmpty ? [name] : all;
+  }
+
   /// The individual artists in [artist], normalized.
-  static Set<String> splitArtists(String artist) => artist
+  static Set<String> splitArtists(String artist) => _plain(artist)
       .toLowerCase()
       .split(RegExp(r",|;|&|\band\b|\bx\b|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|/"))
       .map((name) => name.replaceAll(RegExp(r"^the\s+"), "").replaceAll(RegExp(r"[^\p{L}\p{N}]+", unicode: true), ""))
@@ -73,25 +104,36 @@ class LibraryMatcher {
     return titleScore - penalty;
   }
 
-  /// The best library track for [song], or null.
+  /// How long a search waits before trying once more without a connection.
+  @visibleForTesting
+  static Duration retryAfter = const Duration(seconds: 2);
+
+  /// The best library track for [song], or null when the library has none. Throws when there's no connection, as that
+  /// says nothing about the library.
   static Future<BaseItemDto?> find(SongRef song) async {
     final api = GetIt.instance<JellyfinApiHelper>();
     final library = GetIt.instance<FinampUserHelper>().currentUser?.currentView;
     final cleaned = normalizeTitle(song.title);
     if (cleaned.isEmpty) return null;
-    // Jellyfin matches the search term against the start of words, so fall back to fewer words for long titles.
-    final words = cleaned.split(" ");
-    for (final term in {cleaned, words.take(3).join(" ")}) {
+    Future<List<BaseItemDto>> search(String term) async =>
+        await api.getItems(
+          parentItem: library,
+          includeItemTypes: BaseItemDtoType.track.jellyfinName,
+          searchTerm: term,
+          recursive: true,
+          limit: 40,
+        ) ??
+        [];
+    for (final term in searchTerms(song.title)) {
       try {
-        final results =
-            await api.getItems(
-              parentItem: library,
-              includeItemTypes: BaseItemDtoType.track.jellyfinName,
-              searchTerm: term,
-              recursive: true,
-              limit: 40,
-            ) ??
-            [];
+        List<BaseItemDto> results;
+        try {
+          results = await search(term);
+        } catch (e) {
+          if (!NetworkStatus.isNetworkFailure(e)) rethrow;
+          await Future<void>.delayed(retryAfter);
+          results = await search(term);
+        }
         final best = results
             .map((track) => (track: track, score: score(song, track)))
             .where((candidate) => candidate.score >= 0.5)
@@ -99,6 +141,7 @@ class LibraryMatcher {
             .firstOrNull;
         if (best != null) return best.track;
       } catch (e) {
+        if (NetworkStatus.isNetworkFailure(e)) rethrow;
         _logger.info("Searching for $song failed: $e");
       }
     }

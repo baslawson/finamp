@@ -12,6 +12,7 @@ import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/library_matcher.dart';
 import 'package:finamp/services/music_player_background_task.dart';
+import 'package:finamp/services/network_status.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
@@ -113,7 +114,9 @@ class VoiceControlService {
     if (matches(r"(?:play|shuffle) (?:my )?(?:favou?rites|favou?rite songs|liked songs)")) {
       return const ShuffleCommand(favorites: true);
     }
-    if (matches(r"(?:play|shuffle) (?:everything|all(?: songs| my music)?|my (?:music|library)|anything|something)|surprise me")) {
+    if (matches(
+      r"(?:play|shuffle) (?:everything|all(?: songs| my music)?|my (?:music|library)|anything|something)|surprise me",
+    )) {
       return const ShuffleCommand(favorites: false);
     }
 
@@ -138,8 +141,18 @@ class VoiceControlService {
           break;
         }
       }
-      final by = kind == null || kind == BaseItemDtoType.track ? RegExp(r"^(.+?) by (.+)$").firstMatch(query) : null;
-      if (by != null) return PlayCommand(by.group(1)!, kind: BaseItemDtoType.track, artist: by.group(2));
+      final by = kind == null || kind == BaseItemDtoType.track || kind == BaseItemDtoType.album
+          ? RegExp(r"^(.+?) by (.+)$").firstMatch(query)
+          : null;
+      if (by != null) {
+        // "the nevermind album by nirvana" as well as "the album nevermind by nirvana".
+        final album = kind == null ? RegExp(r"^(?:the )?(.+) album$").firstMatch(by.group(1)!) : null;
+        return PlayCommand(
+          album?.group(1) ?? by.group(1)!,
+          kind: album != null ? BaseItemDtoType.album : kind ?? BaseItemDtoType.track,
+          artist: by.group(2),
+        );
+      }
       return PlayCommand(query, kind: kind);
     }
     return MixCommand(spoken.trim());
@@ -165,10 +178,7 @@ class VoiceControlService {
   }
 
   /// Listens for a request and carries it out. [messages] gives the texts to show.
-  static Future<void> listen({
-    required String prompt,
-    required VoiceControlMessages messages,
-  }) async {
+  static Future<void> listen({required String prompt, required VoiceControlMessages messages}) async {
     String? spoken;
     try {
       spoken = await _channel.invokeMethod<String>("listen", {"prompt": prompt});
@@ -213,7 +223,7 @@ class VoiceControlService {
             player.setVolume((player.volume - 0.15).clamp(0.05, 1.0));
             return messages.volume((player.volume - 0.15).clamp(0.05, 1.0));
           case PlayerAction.favorite:
-            await player.toggleFavoriteStatusOfCurrentTrack();
+            await player.toggleFavoriteStatusOfCurrentTrack(favorite: true);
           case PlayerAction.whatsPlaying:
             final item = player.mediaItem.valueOrNull;
             return item == null ? messages.nothingPlaying : messages.nowPlaying(item.title, item.artist ?? "");
@@ -253,8 +263,37 @@ class VoiceControlService {
     final api = GetIt.instance<JellyfinApiHelper>();
     final library = GetIt.instance<FinampUserHelper>().currentUser?.currentView;
 
-    if (command.artist != null) {
-      final track = await LibraryMatcher.find(SongRef(title: command.query, artist: command.artist!));
+    Future<List<BaseItemDto>> named(BaseItemDtoType kind, {required int limit}) async {
+      final results = await Future.wait([
+        for (final term in LibraryMatcher.spellings(command.query))
+          api.getItems(
+            parentItem: kind == BaseItemDtoType.playlist ? null : library,
+            includeItemTypes: kind.jellyfinName,
+            searchTerm: term,
+            recursive: true,
+            limit: limit,
+          ),
+      ]);
+      return {for (final item in results.nonNulls.flattened) item.id: item}.values.toList();
+    }
+
+    final artist = command.artist;
+    if (artist != null && command.kind == BaseItemDtoType.album) {
+      final wanted = LibraryMatcher.splitArtists(artist);
+      final albums = await named(BaseItemDtoType.album, limit: 40);
+      final best = [
+        for (final album in albums)
+          if (LibraryMatcher.splitArtists(
+            [album.albumArtist, ...?album.artists].nonNulls.join(";"),
+          ).intersection(wanted).isNotEmpty)
+            (item: album, score: similarity(command.query, album.name ?? "")),
+      ].sortedBy<num>((candidate) => -candidate.score).firstOrNull;
+      if (best != null && best.score >= 0.6) return best.item;
+      // An album with "by" in its name, like "Stand by Me".
+      return _find(PlayCommand("${command.query} by $artist", kind: command.kind));
+    }
+    if (artist != null) {
+      final track = await LibraryMatcher.find(SongRef(title: command.query, artist: artist));
       if (track != null) return track;
     }
 
@@ -263,16 +302,9 @@ class VoiceControlService {
         : [command.kind!];
     final results = await Future.wait([
       for (final kind in kinds)
-        api
-            .getItems(
-              parentItem: kind == BaseItemDtoType.playlist ? null : library,
-              includeItemTypes: kind.jellyfinName,
-              searchTerm: command.query,
-              recursive: true,
-              limit: 20,
-            )
-            .then((items) => items ?? <BaseItemDto>[])
-            .catchError((Object e) => <BaseItemDto>[]),
+        named(kind, limit: 20)
+        // Without a connection nothing can be said about the library.
+        .catchError((Object e) => <BaseItemDto>[], test: (e) => !NetworkStatus.isNetworkFailure(e)),
     ]);
     // Best name match wins; on a tie, artists come before albums, playlists and songs (the order of [kinds]).
     final scored = [

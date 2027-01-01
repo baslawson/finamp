@@ -196,16 +196,21 @@ class _GenreChipContent extends ConsumerWidget {
     }
 
     BaseItemDto? genreItem;
-    if (genreId.raw.isEmpty) {
-      // Just added to the item, and not read back from Jellyfin yet.
-    } else if (parentType == BaseItemDtoType.playlist && genre.name != null) {
-      // Playlists use different BaseItemIds for their genreItems,
-      // so we have to get the gneres BaseItemDto in a different way.
-      genreItem = await getPlaylistGenreBaseItemDto(genre.name!, isOffline);
-    } else if (isOffline) {
-      genreItem = (await isarDownloader.getCollectionInfo(id: genreId))?.baseItem;
-    } else {
-      genreItem = await jellyfinApiHelper.getItemById(genreId);
+    try {
+      if (genreId.raw.isEmpty) {
+        // Just added to the item, and not read back from Jellyfin yet.
+      } else if (parentType == BaseItemDtoType.playlist && genre.name != null) {
+        // Playlists use different BaseItemIds for their genreItems,
+        // so we have to get the gneres BaseItemDto in a different way.
+        genreItem = await getPlaylistGenreBaseItemDto(genre.name!, isOffline);
+      } else if (isOffline) {
+        genreItem = (await isarDownloader.getCollectionInfo(id: genreId))?.baseItem;
+      } else {
+        genreItem = await jellyfinApiHelper.getItemById(genreId);
+      }
+    } catch (e) {
+      GlobalSnackbar.actionFailed(e);
+      return;
     }
 
     if (genreItem != null) {

@@ -166,6 +166,13 @@ void main() {
     expect(stats.week, const Duration(minutes: 75));
     expect(stats.topArtist, "Big artist");
     expect(stats.streakDays, 3);
+    // Until when the widget may show them by itself.
+    expect(stats.day, DateTime(2026, 10, 17));
+    expect(stats.nextWeek, DateTime(2026, 10, 19));
+    expect(stats.streakUntil, DateTime(2026, 10, 18));
+    final morning = StatsWidgetService.compute([_listen(DateTime(2026, 10, 18, 9), "a")], DateTime(2026, 10, 19, 7));
+    expect((morning.streakDays, morning.streakUntil), (1, DateTime(2026, 10, 19)));
+    expect((morning.week, morning.nextWeek), (Duration.zero, DateTime(2026, 10, 26)));
   });
 
   test("library health finds duplicates and low bitrates", () {

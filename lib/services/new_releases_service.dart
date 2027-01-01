@@ -8,6 +8,7 @@ import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/listening_log_service.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:finamp/services/safe_file.dart';
 import 'package:get_it/get_it.dart';
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
@@ -41,7 +42,8 @@ class NewRelease {
   Map<String, dynamic> toJson() => {"id": id, "title": title, "artist": artist, "type": type, "date": date};
 }
 
-typedef NewReleasesResult = ({DateTime checked, int artists, List<NewRelease> releases});
+/// [complete] is false when some artists couldn't be looked up, so the next check comes sooner.
+typedef NewReleasesResult = ({DateTime checked, int artists, List<NewRelease> releases, bool complete});
 
 String _today() => DateTime.now().toIso8601String().substring(0, 10);
 
@@ -53,6 +55,10 @@ class NewReleasesService {
   static const _maxArtists = 40;
   static const _lookback = Duration(days: 365);
   static const _checkEvery = Duration(days: 7);
+  static const _checkAgainAfter = Duration(days: 1);
+
+  /// Nobody found among this many artists in a row at the start: MusicBrainz can't be reached, so no use asking on.
+  static const _givesUpAfter = 5;
   static const _headers = {
     "User-Agent": "Finamp+ ( https://github.com/baslawson/finamp )",
     "Accept": "application/json",
@@ -72,6 +78,7 @@ class NewReleasesService {
         releases: [
           for (final release in json["releases"] as List) NewRelease.fromJson(release as Map<String, dynamic>),
         ],
+        complete: json["complete"] as bool? ?? true,
       );
     } catch (e) {
       _logger.warning("Couldn't read cached new releases", e);
@@ -79,12 +86,42 @@ class NewReleasesService {
     }
   }
 
-  /// Checks again if the last check is more than a week old. Returns the new result, or null if no check ran.
-  static Future<NewReleasesResult?> checkIfDue() async {
+  /// Checks again if the last check is more than a week old. Returns the releases that are out and weren't yet, or
+  /// weren't known, at the last check.
+  static Future<List<NewRelease>> checkIfDue() async {
     final cached = await loadCached();
-    if (cached != null && DateTime.now().difference(cached.checked) < _checkEvery) return null;
-    return check();
+    if (cached != null &&
+        DateTime.now().difference(cached.checked) < (cached.complete ? _checkEvery : _checkAgainAfter)) {
+      return [];
+    }
+    final known = await _known();
+    return [
+      for (final release in (await check()).releases)
+        if (!release.upcoming && !known.containsKey(release.id)) release,
+    ];
   }
+
+  /// The releases that were out at an earlier check, with their dates. Also those of artists who weren't looked up
+  /// since, so they're no news when those are again.
+  static Future<Map<String, String>> _known() async {
+    try {
+      final json = jsonDecode(await (await _cacheFile).readAsString()) as Map<String, dynamic>;
+      if (json["known"] case final Map<String, dynamic> known) return known.cast<String, String>();
+    } catch (_) {
+      // None yet.
+    }
+    // From before these were kept: those found by the last check.
+    final cached = await loadCached();
+    final then = cached?.checked.toIso8601String().substring(0, 10) ?? "";
+    return {
+      for (final release in cached?.releases ?? <NewRelease>[])
+        if (release.date.compareTo(then) <= 0) release.id: release.date,
+    };
+  }
+
+  /// MusicBrainz allows one request per second.
+  @visibleForTesting
+  static Duration betweenArtists = const Duration(milliseconds: 1100);
 
   /// Lower-cased title without bracketed suffixes like "(Deluxe Edition)" and punctuation, for comparing albums.
   static String normalizeTitle(String title) => title
@@ -93,6 +130,8 @@ class NewReleasesService {
       .replaceAll(RegExp(r"[^\p{L}\p{N}]+", unicode: true), " ")
       .trim();
 
+  /// Looks up the artists' releases. One that can't be looked up keeps what was found before; when none can, this
+  /// throws and the last result stays.
   static Future<NewReleasesResult> check({void Function(int done, int total)? onProgress}) async {
     final api = GetIt.instance<JellyfinApiHelper>();
     final library = GetIt.instance<FinampUserHelper>().currentUser?.currentView;
@@ -100,28 +139,47 @@ class NewReleasesService {
     final owned = await _ownedAlbums(api, library);
     final since = DateTime.now().subtract(_lookback).toIso8601String().substring(0, 10);
 
+    final before = (await loadCached())?.releases ?? const <NewRelease>[];
+    var failures = 0;
     final seenReleases = <String>{};
     final releases = <NewRelease>[];
     for (final (index, artist) in artists.indexed) {
       onProgress?.call(index, artists.length);
-      // MusicBrainz allows one request per second.
-      if (index > 0) await Future<void>.delayed(const Duration(milliseconds: 1100));
+      if (index > 0) await Future<void>.delayed(betweenArtists);
       try {
         final found = await _releasesFor(artist, since, owned[artist.name?.toLowerCase()] ?? const {});
         releases.addAll(found.where((release) => seenReleases.add(release.id)));
       } catch (e) {
         _logger.info("MusicBrainz lookup for ${artist.name} failed: $e");
+        failures++;
+        if (failures == index + 1 && (failures == _givesUpAfter || failures == artists.length)) rethrow;
+        releases.addAll(
+          before.where(
+            (release) =>
+                release.artist == (artist.name ?? "") &&
+                release.date.compareTo(since) >= 0 &&
+                seenReleases.add(release.id),
+          ),
+        );
       }
     }
     onProgress?.call(artists.length, artists.length);
     releases.sort((a, b) => b.date.compareTo(a.date));
 
-    final result = (checked: DateTime.now(), artists: artists.length, releases: releases);
-    await (await _cacheFile).writeAsString(
+    final result = (checked: DateTime.now(), artists: artists.length, releases: releases, complete: failures == 0);
+    final known = {
+      ...await _known(),
+      for (final release in releases)
+        if (!release.upcoming) release.id: release.date,
+    }..removeWhere((id, date) => date.compareTo(since) < 0);
+    await SafeFile.write(
+      await _cacheFile,
       jsonEncode({
         "checked": result.checked.millisecondsSinceEpoch,
         "artists": result.artists,
+        "complete": result.complete,
         "releases": [for (final release in releases) release.toJson()],
+        "known": known,
       }),
     );
     _logger.info("Found ${releases.length} new releases from ${artists.length} artists");

@@ -384,4 +384,5 @@ const _generatedIds = {
   "lyricsSearch",
   "yearInMusic",
   "running",
+  "moreLikeThis",
 };

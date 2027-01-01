@@ -37,6 +37,7 @@ import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/radio_service_helper.dart' as radio;
+import 'package:finamp/services/server_health_guard.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
@@ -96,11 +97,16 @@ class _Queue extends Fake implements QueueService {
   bool failNextUp = false;
   Completer<void>? nextUpStarted, nextUpRelease;
   @override
-  Future<void> retuneRadio({BaseItemDto? seed, bool replaceQueued = false}) async {
+  Future<void> retuneRadio({
+    BaseItemDto? seed,
+    bool replaceQueued = false,
+    List<BaseItemDto> tracks = const [],
+  }) async {
     retunedSeed = seed;
     if (seed != null) info.source = QueueItemSource.fromBaseItem(seed, type: QueueItemSourceType.radio);
     info.queue.removeWhere((item) => replaceQueued || item.source.type == QueueItemSourceType.radio);
     radio.invalidateRadioCache();
+    radio.offerRadioTracks(tracks);
     await radio.maybeAddRadioTracks();
   }
 
@@ -679,6 +685,90 @@ void main() {
     expect(queue.info.id, 'queue');
     expect(queue.startingIndex, isNull);
     expect(queue.info.queue, isEmpty);
+  });
+
+  test('a Radio being started goes on when only the song playing changes meanwhile', () async {
+    settings.radioMode = RadioMode.continuous;
+    radio.invalidateRadioCache();
+    api.started = Completer();
+    api.response = Completer();
+    final start = radio.startRadioPlayback(_seed);
+    await api.started!.future;
+    queue.info.currentTrack = _queued(_track('next', 'Other'), _source());
+    queue.stream.add(queue.info);
+    await radio.maybeAddRadioTracks();
+    final answer = api.response!;
+    api.response = null;
+    answer.complete(_pool());
+    await start;
+    expect(queue.info.id, 'started');
+    expect(queue.info.currentTrack!.baseItem.id, _seed.id);
+  });
+
+  for (final seeded in [false, true]) {
+    test('the queue stays when no new songs come back (${seeded ? 'another seed' : 'new settings'})', () async {
+      queue.info.queue.addAll(_pool().take(10).map((item) => _queued(item, _source())));
+      settings.radioEnabled = !seeded;
+      settings.radioMode = RadioMode.continuous;
+      api.fail = true;
+      await expectLater(
+        radio.retuneRadio(seed: seeded ? _seed : null),
+        throwsA(isA<radio.NoRadioTracksException>()),
+      );
+      expect(queue.info.queue, hasLength(10));
+      expect(FinampSettingsHelper.finampSettings.radioEnabled, !seeded);
+      expect(FinampSettingsHelper.finampSettings.radioMode, RadioMode.continuous);
+    });
+  }
+
+  test('the queue stays when only songs come back that cannot follow the one playing', () async {
+    queue.info.queue.addAll(_pool().take(10).map((item) => _queued(item, _source())));
+    settings.radioEnabled = false;
+    api.mixTracks = api.libraryTracks = [for (var i = 0; i < 20; i++) _track('same$i', 'Seed')];
+    await expectLater(radio.retuneRadio(seed: _seed), throwsA(isA<radio.NoRadioTracksException>()));
+    expect(queue.info.queue, hasLength(10));
+  });
+
+  test('the queue stays when none of the songs that come back can play', () async {
+    queue.info.queue.addAll(_pool().take(10).map((item) => _queued(item, _source())));
+    settings.radioEnabled = false;
+    final broken = [for (var i = 0; i < 20; i++) _track('broken$i', 'Artist $i')];
+    api.mixTracks = api.libraryTracks = broken;
+    ServerHealthGuard.assume({for (final track in broken) track.id.raw});
+    addTearDown(() => ServerHealthGuard.assume({}));
+    await expectLater(radio.retuneRadio(seed: _seed), throwsA(isA<radio.NoRadioTracksException>()));
+    expect(queue.info.queue, hasLength(10));
+  });
+
+  test('a Radio is dropped when something else starts while it is being prepared', () async {
+    final start = radio.startRadioPlaybackWithTracks(_seed, RadioMode.similar, _pool());
+    radio.invalidateRadioCache();
+    await start;
+    expect(queue.info.id, 'queue');
+    expect(queue.startingIndex, isNull);
+  });
+
+  test('songs fetched to retune Radio are the ones played', () async {
+    queue.info.queue.addAll(_pool().take(10).map((item) => _queued(item, _source())));
+    await radio.retuneRadio(seed: _seed);
+    final calls = api.calls;
+    expect(queue.info.queue, hasLength(10));
+    expect(queue.info.queue.map((item) => item.baseItem.id), isNot(contains(_pool().first.id)));
+    expect(calls, lessThanOrEqualTo(4));
+  });
+
+  test('a Radio turned off while new songs are fetched stays off', () async {
+    queue.info.queue.addAll(_pool().take(10).map((item) => _queued(item, _source())));
+    api.started = Completer();
+    api.response = Completer();
+    final tuning = radio.retuneRadio(seed: _seed);
+    await api.started!.future;
+    settings.radioEnabled = false;
+    radio.invalidateRadioCache();
+    api.response!.complete(_pool());
+    await tuning;
+    expect(queue.retunedSeed, isNull);
+    expect(FinampSettingsHelper.finampSettings.radioEnabled, false);
   });
 
   test('an empty related-song response still starts the picked song', () async {

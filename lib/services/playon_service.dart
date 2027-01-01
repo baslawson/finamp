@@ -265,6 +265,7 @@ class PlayOnService {
       closeListener();
       return;
     }
+    unawaited(SyncPlayService.checkMembership());
 
     _channel.sink.add('{"MessageType":"KeepAlive"}');
 
@@ -447,7 +448,7 @@ class PlayOnService {
                     break;
                   case 'PlayNext':
                     var items = await _jellyfinApiHelper.getItems(
-                      sortBy: "IndexNumber", //!!! don't sort, use the sorting provided by the command!
+                      // In the order of the command: sorting would mix up albums and playlists.
                       includeItemTypes: "Audio",
                       itemIds: List<BaseItemId>.from(request['Data']['ItemIds'] as List<dynamic>),
                     );
@@ -467,7 +468,7 @@ class PlayOnService {
                     break;
                   case 'PlayLast':
                     var items = await _jellyfinApiHelper.getItems(
-                      sortBy: "IndexNumber", //!!! don't sort, use the sorting provided by the command!
+                      // In the order of the command: sorting would mix up albums and playlists.
                       includeItemTypes: "Audio",
                       itemIds: List<BaseItemId>.from(request['Data']['ItemIds'] as List<dynamic>),
                     );

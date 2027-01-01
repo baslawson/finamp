@@ -13,7 +13,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 - **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.115). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,167 tests on 2027-01-01). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,242 tests on 2027-01-01). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -38,6 +38,33 @@ Not done yet:
 - Tugtainer's settings haven't been checked. They're in its main instance, which needs a login. Since 7 November its agent has only listed containers and inspected images, never updated one. With Jellyfin pinned, this only matters for the other containers.
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
+
+## 1.6.116: the right song, and nothing lost on the way (2027-01-01)
+
+Fixes only, no analyzer update needed.
+
+1. **Playing songs:**
+   - A song tapped in the Songs tab played one up to 20 rows higher when the list had to be completed first: `PreCachedPlayableSlice.resolve` (`music_slices.dart`) gave up where to start.
+   - Retuning Radio (Radio controls) fetches the new songs before the old ones leave the queue (`retuneRadio` in `radio_service_helper.dart`). With none that can follow the song playing, the queue stays.
+   - "Start radio" counts what the listener asks for (`_radioRequests`), so a change of song no longer cancels it.
+   - "More like this" counts as a mix, so blocks and resting apply, and keeps its order. So do the top songs of Year in Music, also when one artist has several in a row. Radio controls list every genre.
+2. **Finding songs** (`library_matcher.dart`): Jellyfin keeps names with a space for punctuation ("don t stop me now"), so searches are written the same. "&" and "and" find each other, and so do names with and without accents. Without a connection an import says so, instead of "Not in your library". Voice control knows "the album … by …", and "love this song" only adds.
+3. **Things that got lost:**
+   - Liner notes stay until the new ones are there.
+   - Changes made while a Bluetooth sound profile is active are kept in that profile (`device_sound_profiles.dart`): the DJ's at once, the rest when the device goes, or at the next start if Android stopped the app. An open DJ page shows the other settings when a device connects or goes.
+   - An interrupted update keeps its `.part` file, and the next try carries on from it (`update_service.dart`). The checksum decides whether the whole is right.
+   - Karaoke saved from the jobs list keeps lyrics: Jellyfin's or LRCLIB's.
+4. **Widget and messages:** the stats widget gets the days its lines hold for, and starts at zero by itself after midnight (`StatsWidgetProvider.kt`). New releases are announced once: `new_releases.json` keeps the ones known, also of artists who aren't looked up for a while. An artist who couldn't be looked up keeps what was found before, and the next check is a day later. Concerts of artists with a space in their name are found now: they never were. The first check after the update only notes what there is. Concerts keep a list of what was announced; more than five at once, or one that couldn't be announced, follow with the next checks.
+5. **Playing together** (`sync_play_service.dart`): the server doesn't know when a song ends, so Finamp+ tells it (`NextItem`), as soon as the next song has been on for 0.25 s, and again until the server has heard it. If the group missed more than one song, it's brought to the one playing here. After a lost connection it asks whether it's still in the group. "Play next" and "Add to queue" from another Jellyfin app keep their order.
+6. **Smaller:** genre and album names in the player, and songs in Library health, say when there's no connection. A failed look at the AI models is tried again after a minute. The models used until then are Gemini 3.8: Google ended 2.5 Flash on 1 December 2026, and its speech model ends on 30 January 2027.
+
+Checked by Codex and a second reviewer. Their last findings (an "ö" written as two characters, a headset that drops out and is back at once, a repeating group without a connection for a whole song) were fixed and tested, but not reviewed again.
+
+`connection_loss_test.dart` ("another queue chosen while waiting plays") failed once in a full run and never again, also not in 18 runs under load. It depends on exact timing.
+
+Left as they are:
+- After being dropped from a Listen Together group, Finamp+ doesn't join again by itself, as that would replace what's playing.
+- When the last song of a group that doesn't repeat ends, Jellyfin goes on counting it as playing, so Play has to be tapped twice then.
 
 ## 1.6.115: a better alarm (2027-01-01)
 
@@ -295,6 +322,7 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 
 ## To check next
 
+- **1.6.116 on the phone:** tap a song far down in the Songs tab: that one should play. In Radio controls, tap "More like this" in airplane mode: the queue should stay. Connect headphones with a sound profile, change the DJ's volume and disconnect: your own setting should be back, and theirs again when they reconnect. Add the stats widget and look at it after midnight without opening Finamp+. Listen Together on two devices: let a song end, and both should go on to the next one together.
 - **1.6.115 on the phone:** set an alarm two minutes ahead for each of these. Locked: the music starts over the lock screen. In use: the phone's alarm sound starts at once; try Stop, Snooze and Play music, and let the snoozed one ring. With media volume at zero: it should be heard, and the volume be zero again after Stop. Two alarms a minute apart. Skip one morning of a repeating alarm. Restart the phone with an alarm set.
 - **1.6.114 on the phone:** the alarm in airplane mode with downloads (it should play those), and with none (the phone's own alarm sound). Snooze it, and cancel that on the alarm page. Open the app again hours after the alarm: it shouldn't ring. In the car, tap a song in a list. Sleep sounds: disconnect the earbuds. Close the app halfway through a song, open it, and see whether it's in Year in Music.
 - **1.6.113 on the phone:** delete an album while it downloads: nothing of it should come back, and other downloads should go on. Offline, filter on favourites, and turn the order around with "Play count" chosen. Sleep timer on "After current track" with crossfade on: no bit of the next song. Turn the radio off with songs of your own queued.

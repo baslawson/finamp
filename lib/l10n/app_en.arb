@@ -2414,6 +2414,10 @@
     "@loopingOverriddenByRadioSubtitle": {
         "description": "Subtitle displayed in the radio menu to show that queue looping is disabled while radio mode is enabled."
     },
+    "radioRetuneQueueKept": "No new songs could be found now, so your queue stays as it is.",
+    "@radioRetuneQueueKept": {
+        "description": "Shown in Radio controls when the settings were saved but no songs could be fetched for them, e.g. without a connection"
+    },
     "radioFailedSubtitle": "No more suitable radio tracks found. Retrying automatically; you can also change the mode.",
     "@radioFailedSubtitle": {
         "description": "Subtitle displayed in the radio menu to show that no radio tracks could be generated."

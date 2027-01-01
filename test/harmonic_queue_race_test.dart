@@ -7,6 +7,7 @@ import 'package:finamp/hive_registrar.g.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/models/locale_adapter.dart';
+import 'package:finamp/models/music_slices.dart';
 import 'package:finamp/models/theme_mode_adapter.dart';
 import 'package:finamp/services/album_image_provider.dart';
 import 'package:finamp/services/analyzer_service.dart';
@@ -141,6 +142,7 @@ class _Player extends Fake implements MusicPlayerBackgroundTask {
     ShuffleOrder? shuffleOrder,
     bool rethrowErrors = false,
   }) async {
+    index = initialIndex ?? 0;
     // The new list, as the native player has it, before loading finishes when [publishFirst].
     final items = [for (final item in queueItems) AudioSource.uri(Uri.parse('file:///unused/${item.id}'), tag: item)];
     if (publishFirst) {
@@ -628,6 +630,32 @@ void main() {
       expect(player.mode, AudioServiceShuffleMode.none);
       expect(player.playing, linear);
       expect(player.appliedOrders, isEmpty);
+    });
+  });
+
+  test('a song tapped part-way into the Songs tab is the one that plays', () async {
+    await exercise((queue, player) async {
+      final library = QueueItemSource.rawId(
+        type: QueueItemSourceType.allTracks,
+        name: const QueueItemSourceName(type: QueueItemSourceNameType.musicScreenTracks),
+        id: 'allTracks',
+      );
+      PlayableSlice slice(SliceShuffleState state) => PreCachedPlayableSlice(
+        source: library,
+        shuffleState: state,
+        cachedTracks: tracks.sublist(0, 3),
+        fetchTracks: Future.value(tracks.sublist(3)),
+        combineTracks: true,
+        startingOffset: 2,
+      );
+      await queue.startSlicePlayback(slice(SliceShuffleState.linear), tapped: true);
+      final info = queue.getQueue();
+      expect(info.currentTrack!.baseItem.id, tracks[2].id);
+      expect(info.previousTracks.map((item) => item.baseItem.id), [tracks[0].id, tracks[1].id]);
+      expect(info.queue.single.baseItem.id, tracks[3].id);
+      // Shuffled beforehand, its first song is where it starts.
+      expect((await slice(SliceShuffleState.preShuffled).resolve()).startingIndex, 0);
+      expect((await slice(SliceShuffleState.playerShuffled).resolve()).startingIndex, 2);
     });
   });
 

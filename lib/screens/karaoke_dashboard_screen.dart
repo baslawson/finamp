@@ -103,7 +103,7 @@ class _KaraokeDashboardScreenState extends State<KaraokeDashboardScreen> {
         if (!job.ready) throw StateError(job.message ?? missingMessage);
         final file = await _service.download(item.id.raw, job, 0, keepOffline: save);
         if (save) {
-          await _service.saveOfflineDetails(item, null);
+          await _service.saveOfflineDetails(item, await _service.findLyrics(item));
         } else if (mounted) {
           await GetIt.instance<MusicPlayerBackgroundTask>().playSavedKaraoke(
             item,

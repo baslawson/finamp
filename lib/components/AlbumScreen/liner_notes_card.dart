@@ -62,7 +62,7 @@ class _LinerNotesCardState extends State<LinerNotesCard> {
   Future<void> _write() async {
     setState(() => _writing = true);
     try {
-      await LinerNotesService.forget(widget.album);
+      // The ones there stay until these are written.
       final notes = await LinerNotesService.write(widget.album, widget.tracks);
       if (!mounted) return;
       setState(() => _notes = notes);

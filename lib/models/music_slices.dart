@@ -178,7 +178,8 @@ class PreCachedPlayableSlice extends PlayableSlice {
     }
     return BasePlayableSlice(
       items: items,
-      startingIndex: 0,
+      // The songs before the one tapped are in the list too, so it starts at the tapped one, not at the top.
+      startingIndex: shuffleState == SliceShuffleState.preShuffled ? 0 : startingOffset,
       source: source,
       shuffleState: shuffleState,
     ).resolve(preShuffle: preShuffle);

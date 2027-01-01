@@ -150,11 +150,16 @@ class AiService {
   static String _apiKeyKey(AiProvider provider) => "aiApiKey_${provider.name}";
 
   static const _claudeModel = "claude-sonnet-5-5";
-  static const _geminiFallbackModel = "models/gemini-2.5-flash";
+  static const _geminiFallbackModel = "models/gemini-3.8-flash";
   static const _openAiFallbackModel = "gpt-5-mini";
 
   static final _logger = Logger("AiService");
   static final Map<AiProvider, String> _models = {};
+
+  /// When the models are looked up again after that failed. Until then a known one is used.
+  static final Map<AiProvider, DateTime> _modelsRetryAfter = {};
+  @visibleForTesting
+  static Duration modelsRetry = const Duration(minutes: 1);
   static Future<void>? _textSettingsQueue;
   static Future<void>? _speechSettingsQueue;
   static int _speechRevision = 0;
@@ -269,6 +274,7 @@ class AiService {
       await prefs.setString(_apiKeyKey(provider), key.trim());
     }
     _models.remove(provider);
+    _modelsRetryAfter.remove(provider);
     if (provider == AiProvider.gemini) _geminiSpeechModelIds = null;
     if (AiSpeechSettings.supported.contains(provider)) _invalidateSpeech();
     _speechRetryAfter.remove(provider);
@@ -405,7 +411,7 @@ class AiService {
     try {
       final model = attempt.model = switch (provider) {
         AiProvider.gemini => await _geminiModel(key, deadline: deadline),
-        AiProvider.openai => _models[AiProvider.openai] ??= await _discoverModel(
+        AiProvider.openai => _models[AiProvider.openai] ?? await _discoverModel(
           AiProvider.openai,
           Uri.parse("https://api.openai.com/v1/models"),
           {"Authorization": "Bearer $key"},
@@ -559,7 +565,7 @@ class AiService {
 
   /// The newest stable "flash" model the key can use, falling back to a known one.
   static Future<String> _geminiModel(String key, {OperationDeadline? deadline}) async {
-    return _models[AiProvider.gemini] ??= await _discoverModel(
+    return _models[AiProvider.gemini] ?? await _discoverModel(
       AiProvider.gemini,
       Uri.parse("$_geminiBaseUrl/models?pageSize=200"),
       {"x-goog-api-key": key},
@@ -1072,7 +1078,7 @@ class AiService {
   static final Map<String, DateTime> _speechModelUsedUp = {};
   static const _usedUpFor = Duration(minutes: 30);
 
-  static const _geminiSpeechFallback = "models/gemini-2.5-flash-preview-tts";
+  static const _geminiSpeechFallback = "models/gemini-3.8-flash-tts";
 
   /// The Gemini text-to-speech models the key can use, best first: the newest flash model, then older flash models,
   /// then the pro models.
@@ -1579,7 +1585,8 @@ class AiService {
   static Future<Map<String, dynamic>> _decodeJsonInBackground(List<int> bytes) =>
       Isolate.run(() => jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>);
 
-  /// Picks the model with the highest version number matching [pattern] (its first group is the version).
+  /// Picks the model with the highest version number matching [pattern] (its first group is the version), and keeps it
+  /// in [_models]. Without an answer that's [fallback], for now.
   static Future<String> _discoverModel(
     AiProvider provider,
     Uri url,
@@ -1591,6 +1598,7 @@ class AiService {
     Duration timeout = const Duration(seconds: 15),
     OperationDeadline? deadline,
   }) async {
+    if (_modelsRetryAfter[provider]?.isAfter(DateTime.now()) ?? false) return fallback;
     final remaining = deadline?.remaining;
     final exhaustsDeadline = remaining != null && remaining <= timeout;
     final requestTimeout = _timeLeft(deadline, maximum: timeout);
@@ -1605,13 +1613,16 @@ class AiService {
       if (response.statusCode == 401 || response.statusCode == 403) {
         throw AiException(_describeError(provider, response), statusCode: response.statusCode);
       }
-      if (response.statusCode != 200) return fallback;
+      if (response.statusCode != 200) {
+        _modelsRetryAfter[provider] = DateTime.now().add(modelsRetry);
+        return fallback;
+      }
       final ids = (jsonDecode(response.body)[listField] as List<dynamic>? ?? [])
           .map((model) => (model as Map<String, dynamic>)[idField] as String? ?? "")
           .where(pattern.hasMatch);
       final best = ids.sortedBy<num>((id) => double.parse(pattern.firstMatch(id)!.group(1)!)).lastOrNull;
       _logger.info("Using ${provider.displayName} model ${best ?? fallback}");
-      return best ?? fallback;
+      return _models[provider] = best ?? fallback;
     } on AiException {
       rethrow;
     } on TimeoutException {
@@ -1619,8 +1630,10 @@ class AiService {
       // Once discovery has used the request's remaining budget, don't start
       // a generation request in that tiny interval.
       if (exhaustsDeadline || (deadline?.expired ?? false)) rethrow;
+      _modelsRetryAfter[provider] = DateTime.now().add(modelsRetry);
       return fallback;
     } catch (e) {
+      _modelsRetryAfter[provider] = DateTime.now().add(modelsRetry);
       final reason = e is FormatException || e is TypeError ? 'invalidResponse' : 'network';
       _logger.warning("Listing ${provider.displayName} models failed ($reason), using $fallback");
       return fallback;

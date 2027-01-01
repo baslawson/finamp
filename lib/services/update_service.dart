@@ -280,7 +280,8 @@ class UpdateService {
     _waitingFor = null;
   }
 
-  /// Removes unfinished downloads and those of versions already installed; a newer one stays, ready to install.
+  /// Removes downloads of versions already installed; a newer one stays, ready to install, and so does an unfinished
+  /// one, to carry on with.
   static Future<void> _cleanUp() async {
     try {
       final dir = await folder();
@@ -288,7 +289,7 @@ class UpdateService {
       final installed = await installedVersion();
       for (final entry in await dir.list().toList()) {
         final name = entry.uri.pathSegments.lastWhere((segment) => segment.isNotEmpty);
-        if (entry is File && name.endsWith(".apk") && isNewer(name, installed)) continue;
+        if (entry is File && (name.endsWith(".apk") || name.endsWith(".apk.part")) && isNewer(name, installed)) continue;
         await entry.delete(recursive: true);
       }
     } catch (e) {
@@ -356,12 +357,15 @@ class UpdateService {
   }
 
   /// Downloads the release's APK for this phone and checks it against GitHub's checksum. An [automatic] download
-  /// is on Wi-Fi only, so it doesn't resume once the phone has moved to mobile data.
+  /// is on Wi-Fi only, so it doesn't resume once the phone has moved to mobile data. What an interrupted download got
+  /// is kept, and the next one carries on from there.
   static Future<File?> download(UpdateRelease release, {bool automatic = false}) async {
     if (_busy) return null;
     // Claimed before anything is awaited, so a second download can't start meanwhile.
     state.value = UpdateState(UpdateStage.downloading, release: release);
     File? part;
+    // What's there may be used again, unless it turned out wrong.
+    var received = 0, unusable = false;
     final web = client();
     try {
       final abis = ((await info())["abis"] as List?)?.whereType<String>().toList() ?? const <String>[];
@@ -372,14 +376,26 @@ class UpdateService {
       await dir.create(recursive: true);
       final file = File("${dir.path}/${asset.name}");
       part = File("${file.path}.part");
-      // Written chunk by chunk and awaited, so a full or unwritable disk fails here instead of escaping later.
-      final out = await part.open(mode: FileMode.write);
+      await _removeOtherParts(dir, part);
       var digest = _DigestSink();
       var hasher = sha256.startChunkedConversion(digest);
-      var received = 0, shown = 0;
+      var shown = 0;
+      // What an earlier try got, when the checksum will tell whether the whole is right.
+      final resumes = asset.sha256 != null && await part.exists() && await part.length() <= asset.size;
+      if (resumes) {
+        await for (final chunk in part.openRead()) {
+          hasher.add(chunk);
+          received += chunk.length;
+        }
+        if (received > 0) _logger.info("Carrying on with the update from $received of ${asset.size} bytes");
+        shown = received;
+        state.value = UpdateState(UpdateStage.downloading, release: release, received: received, total: asset.size);
+      }
+      // Written chunk by chunk and awaited, so a full or unwritable disk fails here instead of escaping later.
+      final out = await part.open(mode: resumes ? FileMode.append : FileMode.write);
       try {
         // A dropped connection carries on from where it stopped, a few times, instead of failing the update.
-        for (var attempt = 0; ; attempt++) {
+        for (var attempt = 0; received < asset.size; attempt++) {
           try {
             final request = http.Request("GET", Uri.parse(asset.url));
             if (received > 0) request.headers["Range"] = "bytes=$received-";
@@ -394,6 +410,7 @@ class UpdateService {
               await out.truncate(0);
               received = shown = 0;
             } else if (response.statusCode != (received > 0 ? 206 : 200)) {
+              unusable = response.statusCode == 416;
               throw _GiveUp(HttpException("GitHub answered ${response.statusCode}"));
             }
             await for (final chunk in response.stream.timeout(const Duration(seconds: 60))) {
@@ -422,6 +439,8 @@ class UpdateService {
         hasher.close();
         await out.close();
       }
+      // Whole or not at all from here on.
+      unusable = true;
       if (received != asset.size) throw HttpException("The download stopped at $received of ${asset.size} bytes");
       if (asset.sha256 != null && digest.value.toString() != asset.sha256) {
         throw const HttpException("The download doesn't match GitHub's checksum");
@@ -432,12 +451,20 @@ class UpdateService {
     } catch (e) {
       _logger.warning("Update download failed: $e");
       try {
-        if (await part?.exists() ?? false) await part!.delete();
+        final drop = unusable || received == 0 || e is FileSystemException;
+        if (drop && (await part?.exists() ?? false)) await part!.delete();
       } catch (_) {}
       state.value = UpdateState(UpdateStage.failed, release: release, message: "$e");
       return null;
     } finally {
       web.close();
+    }
+  }
+
+  /// Unfinished downloads of other versions, which nothing will carry on with.
+  static Future<void> _removeOtherParts(Directory dir, File part) async {
+    for (final entry in await dir.list().toList()) {
+      if (entry is File && entry.path.endsWith(".part") && entry.path != part.path) await entry.delete();
     }
   }
 

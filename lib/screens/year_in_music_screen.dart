@@ -249,8 +249,12 @@ class _RecapCards extends StatelessWidget {
           type: QueueItemSourceType.allTracks,
           name: QueueItemSourceName(type: QueueItemSourceNameType.preTranslated, pretranslatedName: name),
           id: "yearInMusic",
+          // By rank, also when that puts songs of one artist together.
+          allowArtistRepeats: true,
         ),
         order: FinampPlaybackOrder.linear,
+        startingIndex: 0,
+        randomizeGenerated: false,
       );
     } catch (e) {
       GlobalSnackbar.actionFailed(e);

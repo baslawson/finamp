@@ -1,4 +1,5 @@
 import 'package:finamp/extensions/localizations.dart';
+import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/analyzer_service.dart';
 import 'package:finamp/services/item_helper.dart';
@@ -100,8 +101,12 @@ class _LibraryHealthScreenState extends State<LibraryHealthScreen> {
   Future<void> _openAlbumOf(BaseItemDto track) async {
     final albumId = track.albumId;
     if (albumId == null) return;
-    final albums = await GetIt.instance<JellyfinApiHelper>().getItems(itemIds: [albumId]);
-    if (albums != null && albums.isNotEmpty && mounted) openItemPage(albums.first, Navigator.of(context));
+    try {
+      final albums = await GetIt.instance<JellyfinApiHelper>().getItems(itemIds: [albumId]);
+      if (albums != null && albums.isNotEmpty && mounted) openItemPage(albums.first, Navigator.of(context));
+    } catch (e) {
+      GlobalSnackbar.actionFailed(e);
+    }
   }
 
   String _bitrate(BaseItemDto track) {

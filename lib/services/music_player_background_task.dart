@@ -17,6 +17,7 @@ import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/playback_history_service.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/radio_service_helper.dart' as radio_service_helper;
+import 'package:finamp/services/sync_play_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1226,6 +1227,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
   Future<void> handleEndOfQueue() async {
     try {
       _audioServiceBackgroundTaskLogger.info("Queue completed.");
+      SyncPlayService.queueEnded();
       // A full stop will trigger a re-shuffle with an unshuffled first
       // item, so only pause.
       await pause(disableFade: true, cause: 'the end of the queue');
@@ -1854,7 +1856,8 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     }
   }
 
-  Future<void> toggleFavoriteStatusOfCurrentTrack() async {
+  /// Adds the current track to the favorites or takes it out, or with [favorite] makes it that, whatever it was.
+  Future<void> toggleFavoriteStatusOfCurrentTrack({bool? favorite}) async {
     final ref = GetIt.instance<ProviderContainer>();
     jellyfin_models.BaseItemDto? currentItem;
 
@@ -1870,7 +1873,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     // get current favorite status from the provider
     isFavorite = ref.read(isFavoriteProvider(currentItem));
     // update favorite status with the value returned by the provider
-    isFavorite = ref.read(isFavoriteProvider(currentItem).notifier).updateFavorite(!isFavorite);
+    isFavorite = ref.read(isFavoriteProvider(currentItem).notifier).updateFavorite(favorite ?? !isFavorite);
     return refreshPlaybackStateAndMediaNotification();
   }
 

@@ -4,11 +4,19 @@ import 'dart:io';
 
 import 'package:finamp/services/analyzer_service.dart';
 import 'package:finamp/models/jellyfin_models.dart';
+import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/karaoke_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get_it/get_it.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as path;
+
+class _Lyrics extends Fake implements JellyfinApiHelper {
+  LyricDto? lyrics;
+  @override
+  Future<LyricDto> getLyrics({required BaseItemId itemId}) async => lyrics ?? (throw StateError('Not Found'));
+}
 
 void main() {
   const song = '0123456789abcdef0123456789abcdef';
@@ -177,6 +185,41 @@ void main() {
     expect(requests, 1);
     server = 'http://other-server.test';
     expect(await service.savedSongs(), isEmpty);
+  });
+
+  group('lyrics to keep with a mix', () {
+    final item = BaseItemDto(id: const BaseItemId(song), name: 'Song', type: 'Audio', artists: ['Singer']);
+    LyricDto lyrics(String text, {bool synced = true}) =>
+        LyricDto(lyrics: [LyricLine(text: text, start: synced ? 0 : null)]);
+    late _Lyrics api;
+    setUp(() => GetIt.instance.registerSingleton<JellyfinApiHelper>(api = _Lyrics()));
+    tearDown(() => GetIt.instance.unregister<JellyfinApiHelper>());
+    Future<String?> found({String? lrclib}) async => (await http.runWithClient(
+      () => service.findLyrics(item),
+      () => MockClient(
+        (request) async =>
+            lrclib == null ? http.Response('', 404) : http.Response(jsonEncode({'syncedLyrics': '[00:01.00]$lrclib'}), 200),
+      ),
+    ))?.lyrics?.first.text;
+
+    test("are the server's", () async {
+      api.lyrics = lyrics('server');
+      expect(await found(lrclib: 'lrclib'), 'server');
+    });
+    test("are LRCLIB's when the server has none, or none to sing along to", () async {
+      expect(await found(lrclib: 'lrclib'), 'lrclib');
+      api.lyrics = lyrics('server', synced: false);
+      expect(await found(lrclib: 'lrclib'), 'lrclib');
+      expect(await found(), 'server');
+    });
+    test('stay those kept before', () async {
+      await service.saveLyrics(song, lyrics('kept'));
+      api.lyrics = lyrics('server');
+      expect(await found(), 'kept');
+    });
+    test('are none when there are none', () async {
+      expect(await found(), isNull);
+    });
   });
 
   test('rejects paths, unsupported vocal levels and malformed revisions before downloading', () async {

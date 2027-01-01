@@ -131,6 +131,37 @@ void main() {
     expect(posts.single.headers['authorization'], isNull);
   });
 
+  test('a failed look at the models uses a known one only until they can be looked up again', () async {
+    AiService.modelsRetry = const Duration(milliseconds: 60);
+    addTearDown(() => AiService.modelsRetry = const Duration(minutes: 1));
+    var lists = 0;
+    http.Response answer(http.Request request) {
+      if (request.method == 'POST') return _success(request);
+      return ++lists == 1
+          ? http.Response('', 503)
+          : http.Response(
+              jsonEncode({
+                'models': [
+                  {'name': 'models/gemini-4-flash'},
+                ],
+              }),
+              200,
+            );
+    }
+
+    await generate(answer);
+    await generate(answer);
+    expect(lists, 1, reason: 'not asked again at once');
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    await generate(answer);
+    await generate(answer);
+    expect(lists, 2, reason: 'found, so kept');
+    expect(
+      [for (final post in posts) post.url.pathSegments.last.split(':').first],
+      ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-4-flash', 'gemini-4-flash'],
+    );
+  });
+
   for (final status in [400, 401, 429, 503]) {
     test('Gemini HTTP $status uses the enabled OpenAI backup with its own key', () async {
       expect(
@@ -152,7 +183,7 @@ void main() {
       expect(await AiService.getProvider(), AiProvider.gemini);
       final warning = fallbackWarning();
       expect(warning, contains('reason=http, status=$status, timedOut=false'));
-      expect(warning, contains('stage=generation, model=models/gemini-2.5-flash'));
+      expect(warning, contains('stage=generation, model=models/gemini-3.8-flash'));
       expect(warning, endsWith('trying OpenAI backup'));
     });
   }
@@ -243,7 +274,7 @@ void main() {
           contains(
             stage == 'discovery'
                 ? 'stage=model_discovery, model=not_selected'
-                : 'stage=generation, model=models/gemini-2.5-flash',
+                : 'stage=generation, model=models/gemini-3.8-flash',
           ),
         );
         final timing = RegExp(r'elapsedMs=(\d+), budgetMs=(\d+)').firstMatch(warning)!;
@@ -324,7 +355,7 @@ void main() {
       }),
       _result,
     );
-    expect(fallbackWarning(), contains('stage=generation, model=models/gemini-2.5-flash'));
+    expect(fallbackWarning(), contains('stage=generation, model=models/gemini-3.8-flash'));
     expect(records.any((record) => record.message.contains('Listing Gemini models failed (invalidResponse)')), isTrue);
   });
 

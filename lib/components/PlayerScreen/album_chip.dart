@@ -1,3 +1,4 @@
+import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/l10n/app_localizations.dart';
 import 'package:finamp/services/datetime_helper.dart';
 import 'package:flutter/material.dart';
@@ -139,7 +140,13 @@ class _AlbumChipContent extends ConsumerWidget {
                       await Navigator.of(context).pushNamed(AlbumScreen.routeName, arguments: stub!.baseItem!);
                     }
                   } else {
-                    var album = await jellyfinApiHelper.getItemById(item.albumId!);
+                    final BaseItemDto album;
+                    try {
+                      album = await jellyfinApiHelper.getItemById(item.albumId!);
+                    } catch (e) {
+                      GlobalSnackbar.actionFailed(e);
+                      return;
+                    }
                     if (context.mounted) {
                       await Navigator.of(context).pushNamed(AlbumScreen.routeName, arguments: album);
                     }

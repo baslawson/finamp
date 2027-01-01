@@ -105,6 +105,7 @@ class SettingsSyncService extends ChangeNotifier {
     // Headphones, speakers and the car.
     "headphoneEqCorrection",
     "headphoneTone",
+    "deviceSoundActive",
     "deviceSoundBaseline",
     "deviceSoundEnabled",
     "deviceSoundProfiles",

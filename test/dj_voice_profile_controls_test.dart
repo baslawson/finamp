@@ -42,6 +42,7 @@ void main() {
   });
   tearDown(() async {
     await DjVoiceService.resumeDj();
+    await DjVoiceService.setDeviceProfile(null);
     SharedPreferencesAsyncPlatform.instance = original;
   });
 
@@ -74,6 +75,45 @@ void main() {
     await tester.pumpAndSettle();
     expect(await DjVoiceService.hasStationProfile('station-a'), isFalse);
     expect((await DjVoiceService.loadProfile(stationId: 'station-a')).length, DjAnnouncementLength.normal);
+  });
+
+  testWidgets('the page shows the settings of the device that connects', (tester) async {
+    await tester.pumpWidget(app(const DjVoiceSettingsScreen()));
+    await tester.pumpAndSettle();
+    await toggleSection(tester, 'djSettingsTiming');
+    expect(find.text('Talks every 4 songs'), findsOneWidget);
+    final own = await DjVoiceService.loadProfile();
+    await DjVoiceService.setDeviceProfile(
+      own.copyWith(
+        settings: (mode: DjVoiceMode.off, every: 9, character: DjVoiceCharacter.chill, aiVoice: true, volume: .6),
+      ),
+      name: 'Car',
+    );
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('Talks every 9 songs'), findsOneWidget);
+    await DjVoiceService.setDeviceProfile(null);
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('Talks every 4 songs'), findsOneWidget);
+    // The text fields too: they'd save one device's texts for another.
+    await toggleSection(tester, 'djSettingsShow');
+    Future<void> connect(String device) async {
+      final show = own.show.copyWith(identityEnabled: true, stationName: '$device FM');
+      await DjVoiceService.setDeviceProfile(own.copyWith(show: show), name: device);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      final name = find.byKey(const PageStorageKey('djStationName'));
+      await tester.scrollUntilVisible(name, 200, scrollable: find.byType(Scrollable).first);
+      expect(tester.widget<TextField>(name).controller!.text, '$device FM');
+    }
+
+    await connect('Car');
+    await connect('Headphones');
+    // A change made for the headphones, saved after they're gone, isn't the listener's own.
+    await DjVoiceService.setDeviceProfile(null);
+    await DjVoiceService.saveProfile(own.copyWith(randomTiming: !own.randomTiming), shownFor: (device: 'Headphones'));
+    expect((await DjVoiceService.loadProfile()).randomTiming, own.randomTiming);
   });
 
   testWidgets('Random hides fixed frequency and switching it off restores the saved value', (tester) async {

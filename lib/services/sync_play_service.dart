@@ -6,10 +6,12 @@ import 'package:collection/collection.dart';
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/models/jellyfin_models.dart';
+import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/queue_service.dart';
+import 'package:flutter/foundation.dart';
 import 'package:get_it/get_it.dart';
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
@@ -17,6 +19,19 @@ import 'package:rxdart/rxdart.dart';
 
 /// A SyncPlay group on the server.
 typedef SyncPlayGroup = ({String id, String name, List<String> participants, String state});
+
+/// The server refused a SyncPlay request.
+class SyncPlayException implements Exception {
+  const SyncPlayException(this.path, this.statusCode);
+  final String path;
+  final int statusCode;
+
+  /// What the server answers to anything for a group from someone who isn't in one.
+  bool get notInGroup => statusCode == 403;
+
+  @override
+  String toString() => "SyncPlay request $path failed ($statusCode)";
+}
 
 /// Listen together with other Jellyfin clients using SyncPlay.
 ///
@@ -36,11 +51,35 @@ class SyncPlayService {
   /// Server clock minus device clock.
   static Duration _clockOffset = Duration.zero;
 
+  /// How long a request to the server takes, there and back.
+  static Duration _roundTrip = const Duration(milliseconds: 500);
+
   /// The server's playlist entry ids, in queue order, for next/previous commands.
   static List<String> _playlistItemIds = [];
   static int _playingIndex = 0;
   static bool _groupIsPlaying = false;
+
+  /// Whether the group starts at the first song again after the last.
+  static bool _groupRepeats = false;
   static Timer? _scheduledCommand;
+
+  /// The group's queue as it plays here.
+  static const _queueId = "syncPlay";
+  static StreamSubscription<void>? _songs;
+
+  /// Whether the group's queue or song is being taken over, so a change of song here is no news for the group.
+  static bool _followingGroup = false;
+
+  /// The playlist entry the group was told has ended here and where this device went on, so it's told once.
+  static (String, int)? _ended;
+
+  /// How long the next song has to have been on before the group is told: a skip of the group's own is done by then.
+  @visibleForTesting
+  static Duration settle = const Duration(milliseconds: 250);
+
+  /// How long to wait before telling the group again when that failed; longer each time.
+  @visibleForTesting
+  static Duration tellAgain = const Duration(seconds: 2);
 
   /// How long a request may go without an answer. Finding out the server's clock is less important.
   static const _answerWait = Duration(seconds: 15), _clockWait = Duration(seconds: 5);
@@ -56,7 +95,7 @@ class SyncPlayService {
         : http.post(uri, headers: headers, body: jsonEncode(body ?? {}));
     final response = await request.timeout(_answerWait);
     if (response.statusCode >= 300) {
-      throw Exception("SyncPlay request $path failed (${response.statusCode})");
+      throw SyncPlayException(path, response.statusCode);
     }
     return response.body.isEmpty ? null : jsonDecode(utf8.decode(response.bodyBytes));
   }
@@ -67,6 +106,16 @@ class SyncPlayService {
     participants: (json["Participants"] as List?)?.cast<String>() ?? const [],
     state: json["State"] as String? ?? "Idle",
   );
+
+  /// A request for the group this device is in. When it turns out to be in none, the one shown is gone.
+  static Future<dynamic> _groupRequest(String path, [Map<String, dynamic>? body]) async {
+    try {
+      return await _request("POST", path, body);
+    } on SyncPlayException catch (e) {
+      if (e.notInGroup) _leftGroup();
+      rethrow;
+    }
+  }
 
   /// Groups this user can join.
   static Future<List<SyncPlayGroup>> listGroups() async {
@@ -85,8 +134,27 @@ class SyncPlayService {
   }
 
   static Future<void> leaveGroup() async {
-    await _request("POST", "/SyncPlay/Leave");
+    try {
+      await _groupRequest("/SyncPlay/Leave");
+    } on SyncPlayException catch (e) {
+      // Out of it already: the server lets go of devices it hasn't heard from for a while.
+      if (!e.notInGroup) rethrow;
+    } catch (_) {
+      // In offline mode the connection the group needs is closed, so the server lets go of this device by itself.
+      if (!FinampSettingsHelper.finampSettings.isOffline) rethrow;
+    }
     _leftGroup();
+  }
+
+  /// After the connection was lost: the server may have let go of this device, or been restarted without the group.
+  static Future<void> checkMembership() async {
+    if (group.value == null) return;
+    try {
+      // Every member may send this. To others the server answers that they're in no group, one way or another.
+      await _groupRequest("/SyncPlay/Ping", {"Ping": _roundTrip.inMilliseconds});
+    } catch (e) {
+      _logger.info("Checked whether this device is still in the group: $e");
+    }
   }
 
   /// Makes the group play this device's current queue from the current track and position.
@@ -99,19 +167,21 @@ class SyncPlayService {
       ...queue.queue,
     ];
     if (tracks.isEmpty) return;
-    await _request("POST", "/SyncPlay/SetNewQueue", {
+    await _groupRequest("/SyncPlay/SetNewQueue", {
       "PlayingQueue": [for (final track in tracks) track.baseItemId.raw],
       "PlayingItemPosition": queue.previousTracks.length,
       "StartPositionTicks": _player.playbackPosition.inMicroseconds * 10,
     });
   }
 
-  static Future<void> togglePlayback() => _request("POST", _groupIsPlaying ? "/SyncPlay/Pause" : "/SyncPlay/Unpause");
+  static Future<void> togglePlayback() => _groupRequest(_groupIsPlaying ? "/SyncPlay/Pause" : "/SyncPlay/Unpause");
 
-  static Future<void> next() => _request("POST", "/SyncPlay/NextItem", {"PlaylistItemId": _currentPlaylistItemId});
+  static Future<void> next() => _groupRequest("/SyncPlay/NextItem", {"PlaylistItemId": _currentPlaylistItemId});
 
-  static Future<void> previous() =>
-      _request("POST", "/SyncPlay/PreviousItem", {"PlaylistItemId": _currentPlaylistItemId});
+  static Future<void> previous() => _groupRequest("/SyncPlay/PreviousItem", {"PlaylistItemId": _currentPlaylistItemId});
+
+  static Future<void> _goTo(int index) =>
+      _groupRequest("/SyncPlay/SetPlaylistItem", {"PlaylistItemId": _playlistItemIds[index]});
 
   static String? get _currentPlaylistItemId =>
       _playingIndex < _playlistItemIds.length ? _playlistItemIds[_playingIndex] : null;
@@ -132,7 +202,7 @@ class SyncPlayService {
         final serverSent = DateTime.parse(json["ResponseTransmissionTime"] as String);
         final roundTrip = received.difference(sent) - serverSent.difference(serverReceived);
         if (bestRoundTrip == null || roundTrip < bestRoundTrip) {
-          bestRoundTrip = roundTrip;
+          bestRoundTrip = _roundTrip = roundTrip;
           _clockOffset = (serverReceived.difference(sent) + serverSent.difference(received)) ~/ 2;
         }
       } catch (e) {
@@ -180,6 +250,7 @@ class SyncPlayService {
     switch (update["Type"]) {
       case "GroupJoined":
         group.add(_parseGroup(payload as Map<String, dynamic>));
+        _watchSongs();
       case "UserJoined":
         events.add("+ $payload");
         await _refreshGroup();
@@ -198,7 +269,12 @@ class SyncPlayService {
           group.add((id: current.id, name: current.name, participants: current.participants, state: state));
         }
       case "PlayQueue":
-        await _loadPlayQueue(payload as Map<String, dynamic>);
+        _followingGroup = true;
+        try {
+          await _loadPlayQueue(payload as Map<String, dynamic>);
+        } finally {
+          _followingGroup = false;
+        }
     }
   }
 
@@ -210,7 +286,80 @@ class SyncPlayService {
     if (updated != null) group.add(updated);
   }
 
+  /// The server doesn't know when a song ends: each player tells it, and the first to do so moves the group on.
+  static void _watchSongs() {
+    unawaited(_songs?.cancel());
+    if (!GetIt.instance.isRegistered<QueueService>()) return;
+    _songs = GetIt.instance<QueueService>()
+        .getCurrentTrackStream()
+        .map((track) => track?.id)
+        .distinct()
+        .debounceTime(settle)
+        .listen((_) => unawaited(_tellSongEnded()));
+  }
+
+  /// Where this device is in the group's queue, or null when that's not what it follows or plays now.
+  static int? get _ownIndex {
+    final queue = GetIt.instance<QueueService>().getQueue();
+    return _followingGroup || !_groupIsPlaying || queue.source.id != _queueId ? null : queue.previousTracks.length;
+  }
+
+  static Future<void> _tellSongEnded() async {
+    final ended = _currentPlaylistItemId, index = _ownIndex;
+    if (ended == null || index == null || index <= _playingIndex) return;
+    await _tell(
+      (ended, index),
+      // The group missed more than one: bring it to the song playing here.
+      index == _playingIndex + 1 || index >= _playlistItemIds.length ? next : () => _goTo(index),
+      () => _ownIndex == index,
+    );
+  }
+
+  /// The last song ended here. The server goes on from the first when the group repeats, and otherwise ignores it.
+  static void queueEnded() {
+    final ended = _currentPlaylistItemId, last = _ownIndex;
+    if (group.value == null || ended == null || last == null || last < _playingIndex) return;
+    // The group missed the songs before this one: then it can only be told where a repeating one goes on.
+    final behind = last > _playingIndex;
+    if (behind && !_groupRepeats) return;
+    unawaited(
+      _tell(
+        (ended, _playlistItemIds.length),
+        behind ? () => _goTo(0) : next,
+        // The player goes back to the first song, and waits there.
+        () => _ownIndex == 0 || _ownIndex == last,
+      ),
+    );
+  }
+
+  /// Sends what ended here, [what], until the server has heard it, the group went on, or this device isn't [still] there.
+  static Future<void> _tell((String, int) what, Future<dynamic> Function() send, bool Function() still) async {
+    if (_ended == what) return;
+    _ended = what;
+    const longest = Duration(seconds: 30);
+    for (var wait = tellAgain; ; wait = wait * 2 > longest ? longest : wait * 2) {
+      try {
+        await send();
+        return;
+      } on SyncPlayException catch (e) {
+        if (e.notInGroup) return;
+        _logger.warning("Couldn't tell the group that a song ended", e);
+      } catch (e) {
+        _logger.warning("Couldn't tell the group that a song ended", e);
+      }
+      await Future<void>.delayed(wait);
+      if (_ended != what) return;
+      if (!still()) {
+        _ended = null;
+        return;
+      }
+    }
+  }
+
   static void _leftGroup() {
+    unawaited(_songs?.cancel());
+    _songs = null;
+    _ended = null;
     _scheduledCommand?.cancel();
     _playlistItemIds = [];
     _groupIsPlaying = false;
@@ -221,9 +370,11 @@ class SyncPlayService {
     final playlist = (queue["Playlist"] as List).cast<Map<String, dynamic>>();
     final ids = [for (final entry in playlist) BaseItemId(entry["ItemId"] as String)];
     final previousIds = _playlistItemIds;
+    _ended = null;
     _playlistItemIds = [for (final entry in playlist) entry["PlaylistItemId"] as String];
     _playingIndex = queue["PlayingItemIndex"] as int? ?? 0;
     _groupIsPlaying = queue["IsPlaying"] as bool? ?? false;
+    _groupRepeats = queue["RepeatMode"] == "RepeatAll";
     if (ids.isEmpty) return;
     final position = Duration(microseconds: (queue["StartPositionTicks"] as int? ?? 0) ~/ 10);
     final queueService = GetIt.instance<QueueService>();
@@ -254,7 +405,7 @@ class SyncPlayService {
             type: QueueItemSourceNameType.preTranslated,
             pretranslatedName: group.value?.name ?? "SyncPlay",
           ),
-          id: "syncPlay",
+          id: _queueId,
         ),
         order: FinampPlaybackOrder.linear,
         startingIndex: _playingIndex.clamp(0, ordered.length - 1),
@@ -266,7 +417,7 @@ class SyncPlayService {
     await _reportReady(position);
   }
 
-  static Future<void> _reportReady(Duration position) => _request("POST", "/SyncPlay/Ready", {
+  static Future<void> _reportReady(Duration position) => _groupRequest("/SyncPlay/Ready", {
     "When": _serverNow.toIso8601String(),
     "PositionTicks": position.inMicroseconds * 10,
     "IsPlaying": _groupIsPlaying,

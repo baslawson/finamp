@@ -254,7 +254,57 @@ void main() {
     expect(file, isNull);
     expect(answers, 1 + UpdateService.downloadRetries);
     expect(UpdateService.state.value.stage, UpdateStage.failed);
-    expect(dir.listSync(), isEmpty);
+    // What it got stays for the next try.
+    expect((dir.listSync().single as File).lengthSync(), 9);
+  });
+
+  group("the next download", () {
+    late File part;
+    final ranges = <String?>[];
+    setUp(() {
+      ranges.clear();
+      part = File("${dir.path}/finamp-plus-v1.6.72-arm64.apk.part")..writeAsBytesSync(apk.sublist(0, 9));
+      UpdateService.client = () => MockClient((request) async {
+        ranges.add(request.headers["Range"]);
+        final from = int.parse(RegExp(r"\d+").firstMatch(request.headers["Range"] ?? "0")!.group(0)!);
+        return http.Response.bytes(apk.sublist(from), from > 0 ? 206 : 200);
+      });
+    });
+    Future<File?> download() => UpdateService.download(UpdateRelease.fromJson(release())!);
+
+    test("carries on from what an earlier one got", () async {
+      expect(await (await download())!.readAsBytes(), apk);
+      expect(ranges, ["bytes=9-"]);
+    });
+    test("asks for nothing when it was all there", () async {
+      part.writeAsBytesSync(apk);
+      expect(await (await download())!.readAsBytes(), apk);
+      expect(ranges, isEmpty);
+    });
+    test("throws a wrong start away, and then starts over", () async {
+      part.writeAsBytesSync(List.filled(9, 0));
+      expect(await download(), isNull);
+      expect(dir.listSync(), isEmpty);
+      expect(await (await download())!.readAsBytes(), apk);
+      expect(ranges, ["bytes=9-", null]);
+    });
+    test("starts over without a checksum to tell whether it's right", () async {
+      digest = null;
+      expect(await (await download())!.readAsBytes(), apk);
+      expect(ranges, [null]);
+    });
+    test("removes what another version's left", () async {
+      final other = File("${dir.path}/finamp-plus-v1.6.70-arm64.apk.part")..writeAsBytesSync(apk);
+      await download();
+      expect(other.existsSync(), false);
+    });
+    for (final (status, kept) in [(503, true), (416, false)]) {
+      test("${kept ? "keeps" : "drops"} it when GitHub answers $status", () async {
+        UpdateService.client = () => MockClient((request) async => http.Response("", status));
+        expect(await download(), isNull);
+        expect(part.existsSync(), kept);
+      });
+    }
   });
 
   test("an answer that won't change, like a missing file, isn't tried again", () async {
@@ -562,19 +612,23 @@ void main() {
     UpdateService.enabled = false;
   });
 
-  test("at start, old and unfinished downloads go and a newer one stays", () async {
+  test("at start, old downloads go and newer ones stay, unfinished too", () async {
     UpdateService.enabled = true;
     for (final name in [
       "old.apk",
       "finamp-plus-v1.6.71-arm64.apk",
       "finamp-plus-v1.6.72-arm64.apk",
+      "finamp-plus-v1.6.71-arm64.apk.part",
       "finamp-plus-v1.6.73-arm64.apk.part",
     ]) {
       File("${dir.path}/$name").writeAsBytesSync(apk);
     }
     await SharedPreferencesAsync().setString("updateMode", "off");
     await UpdateService.start();
-    expect([for (final entry in dir.listSync()) entry.uri.pathSegments.last], ["finamp-plus-v1.6.72-arm64.apk"]);
+    expect(
+      [for (final entry in dir.listSync()) entry.uri.pathSegments.last],
+      unorderedEquals(["finamp-plus-v1.6.72-arm64.apk", "finamp-plus-v1.6.73-arm64.apk.part"]),
+    );
     UpdateService.enabled = false;
   });
 }

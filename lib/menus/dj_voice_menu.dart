@@ -36,6 +36,9 @@ class _DjVoiceMenu extends StatefulWidget {
 
 class _DjVoiceMenuState extends State<_DjVoiceMenu> {
   DjVoiceProfile? _profile;
+
+  /// The device [_profile] is of, or null when it's the listener's own or a station's.
+  String? _device;
   bool _hasOverride = false;
   Object? _loadError;
   Future<void> _pendingSave = Future.value();
@@ -43,16 +46,27 @@ class _DjVoiceMenuState extends State<_DjVoiceMenu> {
   @override
   void initState() {
     super.initState();
+    DjVoiceService.device.addListener(_load);
     _load();
+  }
+
+  @override
+  void dispose() {
+    DjVoiceService.device.removeListener(_load);
+    super.dispose();
   }
 
   Future<void> _load() async {
     try {
+      String? connected() => widget.stationId == null ? DjVoiceService.device.value : null;
+      final device = connected();
       final profile = await DjVoiceService.loadProfile(stationId: widget.stationId);
       final hasOverride = widget.stationId != null && await DjVoiceService.hasStationProfile(widget.stationId!);
-      if (mounted) {
+      // Another device meanwhile: its settings are being loaded already.
+      if (mounted && device == connected()) {
         setState(() {
           _profile = profile;
+          _device = device;
           _hasOverride = hasOverride;
         });
       }
@@ -63,7 +77,10 @@ class _DjVoiceMenuState extends State<_DjVoiceMenu> {
 
   Future<void> _save(DjVoiceProfile profile) async {
     setState(() => _profile = profile);
-    final save = _pendingSave.then((_) => DjVoiceService.saveProfile(profile, stationId: widget.stationId));
+    final shownFor = (device: _device);
+    final save = _pendingSave.then(
+      (_) => DjVoiceService.saveProfile(profile, stationId: widget.stationId, shownFor: shownFor),
+    );
     _pendingSave = save.catchError((Object error) => GlobalSnackbar.actionFailed(error));
     await _pendingSave;
   }

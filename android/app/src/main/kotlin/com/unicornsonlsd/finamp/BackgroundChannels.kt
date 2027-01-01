@@ -225,11 +225,7 @@ class BackgroundChannels private constructor(private val context: Context) {
                 "updateStats" -> {
                     StatsWidgetProvider.update(
                         context,
-                        headline = call.argument<String>("headline"),
-                        today = call.argument<String>("today"),
-                        week = call.argument<String>("week"),
-                        artist = call.argument<String>("artist"),
-                        streak = call.argument<String>("streak"),
+                        StatsWidgetProvider.TEXTS.associateWith { call.argument<String>(it) },
                     )
                     result.success(null)
                 }

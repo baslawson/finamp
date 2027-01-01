@@ -30,6 +30,9 @@ class DjVoiceSettingsScreen extends StatefulWidget {
 
 class _DjVoiceSettingsScreenState extends State<DjVoiceSettingsScreen> {
   DjVoiceProfile? _profile;
+
+  /// The device [_profile] is of, or null when it's the listener's own or a station's.
+  String? _device;
   bool _hasOverride = false;
   bool _aiConfigured = true;
   bool _hitThePost = true;
@@ -40,18 +43,29 @@ class _DjVoiceSettingsScreenState extends State<DjVoiceSettingsScreen> {
   @override
   void initState() {
     super.initState();
+    DjVoiceService.device.addListener(_load);
     _load();
   }
 
+  @override
+  void dispose() {
+    DjVoiceService.device.removeListener(_load);
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    String? connected() => widget.stationId == null ? DjVoiceService.device.value : null;
+    final device = connected();
     final profile = await DjVoiceService.loadProfile(stationId: widget.stationId);
     final hasOverride = widget.stationId != null && await DjVoiceService.hasStationProfile(widget.stationId!);
     final configured = await AiService.isConfigured();
     final hitThePost = await DjIntroTiming.isEnabled();
     final stationIds = await DjStationIds.isEnabled();
-    if (!mounted) return;
+    // Another device meanwhile: its settings are being loaded already.
+    if (!mounted || device != connected()) return;
     setState(() {
       _profile = profile;
+      _device = device;
       _hasOverride = hasOverride;
       _aiConfigured = configured;
       _hitThePost = hitThePost;
@@ -62,13 +76,14 @@ class _DjVoiceSettingsScreenState extends State<DjVoiceSettingsScreen> {
   Future<void> _save(DjVoiceSettings settings) => _saveProfile(_profile!.copyWith(settings: settings));
 
   Future<void> _saveProfile(DjVoiceProfile profile) async {
+    final shownFor = (device: _device);
     setState(() {
       _profile = profile;
       if (widget.stationId != null) _hasOverride = true;
     });
     final save = _pendingSave
         .catchError((Object _) {})
-        .then((_) => DjVoiceService.saveProfile(profile, stationId: widget.stationId));
+        .then((_) => DjVoiceService.saveProfile(profile, stationId: widget.stationId, shownFor: shownFor));
     _pendingSave = save;
     try {
       await save;
@@ -341,7 +356,13 @@ class _DjVoiceSettingsScreenState extends State<DjVoiceSettingsScreen> {
                     title: context.l10n.djShowSettings,
                     subtitle: context.l10n.djShowSettingsHelp,
                     children: [
-                      DjShowControls(profile: profile, onChanged: _saveProfile, characterName: _characterName),
+                      DjShowControls(
+                        // The text fields keep what they show, so another device's settings get new ones.
+                        key: ValueKey(_device),
+                        profile: profile,
+                        onChanged: _saveProfile,
+                        characterName: _characterName,
+                      ),
                     ],
                   ),
                   if (settings.aiVoice)

@@ -64,7 +64,6 @@ class _RadioControlsScreenState extends State<RadioControlsScreen> {
                     parentItem: _queue.getQueue().sourceLibrary,
                     includeItemTypes: 'MusicGenre',
                     sortBy: 'SortName',
-                    limit: 100,
                   )
                   .timeout(const Duration(seconds: 5)) ??
               [];
@@ -104,13 +103,15 @@ class _RadioControlsScreenState extends State<RadioControlsScreen> {
   }
 
   Future<void> _apply({BaseItemDto? seed}) => _run(() async {
-    final wasEnabled = FinampSettingsHelper.finampSettings.radioEnabled;
+    final kept = context.l10n.radioRetuneQueueKept;
     await RadioPreferencesStore.save(_preferences);
     await RadioClockSettings.save(_matchTime);
-    if (seed != null) FinampSetters.setRadioMode(RadioMode.similar);
     if (FinampSettingsHelper.finampSettings.radioEnabled || seed != null) {
-      radio.toggleRadio(true);
-      await _queue.retuneRadio(seed: seed, replaceQueued: seed != null && !wasEnabled);
+      try {
+        await radio.retuneRadio(seed: seed);
+      } on radio.NoRadioTracksException {
+        throw kept;
+      }
     }
   });
   Future<void> _saveStation() async {
@@ -294,7 +295,7 @@ class _RadioControlsScreenState extends State<RadioControlsScreen> {
                 const SizedBox(height: 12),
                 FilledButton(onPressed: _busy ? null : () => _apply(), child: Text(context.l10n.radioApply)),
                 OutlinedButton(
-                  onPressed: _busy || current == null
+                  onPressed: _busy || current == null || FinampSettingsHelper.finampSettings.isOffline
                       ? null
                       : () {
                           final seed = _queue.getCurrentTrack()?.baseItem;

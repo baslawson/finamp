@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:collection/collection.dart';
 import 'package:finamp/services/library_matcher.dart';
 import 'package:finamp/services/listening_log_service.dart';
+import 'package:finamp/services/safe_file.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
@@ -87,7 +89,9 @@ class ConcertService {
   static Future<void> saveSettings(ConcertSettings settings) async {
     final prefs = SharedPreferencesAsync();
     final key = settings.apiKey?.trim();
-    key == null || key.isEmpty ? await prefs.remove("${_prefix}ApiKey") : await prefs.setString("${_prefix}ApiKey", key);
+    key == null || key.isEmpty
+        ? await prefs.remove("${_prefix}ApiKey")
+        : await prefs.setString("${_prefix}ApiKey", key);
     await prefs.setString("${_prefix}Country", settings.countryCode.trim().toUpperCase());
     final city = settings.city?.trim();
     city == null || city.isEmpty ? await prefs.remove("${_prefix}City") : await prefs.setString("${_prefix}City", city);
@@ -130,16 +134,16 @@ class ConcertService {
   /// Turns a Ticketmaster search result into concerts actually by [artist] (searches also match other words).
   static List<Concert> parse(Map<String, dynamic> json, String artist) {
     final events = (json["_embedded"] as Map<String, dynamic>?)?["events"] as List<dynamic>? ?? const [];
-    final wanted = LibraryMatcher.splitArtists(artist).map((name) => name.toLowerCase()).toSet();
+    final wanted = LibraryMatcher.splitArtists(artist);
     return [
       for (final event in events.cast<Map<String, dynamic>>())
         if (() {
           final attractions =
               (event["_embedded"] as Map<String, dynamic>?)?["attractions"] as List<dynamic>? ?? const [];
-          return attractions.any(
-            (attraction) =>
-                wanted.contains(((attraction as Map<String, dynamic>)["name"] as String? ?? "").toLowerCase()),
-          );
+          return attractions.any((attraction) {
+            final names = LibraryMatcher.splitArtists((attraction as Map<String, dynamic>)["name"] as String? ?? "");
+            return names.isNotEmpty && wanted.containsAll(names);
+          });
         }())
           if (DateTime.tryParse(
                 ((event["dates"] as Map<String, dynamic>?)?["start"] as Map<String, dynamic>?)?["localDate"]
@@ -152,16 +156,41 @@ class ConcertService {
               artist: artist,
               name: event["name"] as String? ?? artist,
               date: date,
-              venue: (((event["_embedded"] as Map<String, dynamic>?)?["venues"] as List<dynamic>?)?.firstOrNull
-                      as Map<String, dynamic>?)?["name"]
-                  as String?,
-              city: ((((event["_embedded"] as Map<String, dynamic>?)?["venues"] as List<dynamic>?)?.firstOrNull
-                          as Map<String, dynamic>?)?["city"]
-                      as Map<String, dynamic>?)?["name"]
-                  as String?,
+              venue:
+                  (((event["_embedded"] as Map<String, dynamic>?)?["venues"] as List<dynamic>?)?.firstOrNull
+                          as Map<String, dynamic>?)?["name"]
+                      as String?,
+              city:
+                  ((((event["_embedded"] as Map<String, dynamic>?)?["venues"] as List<dynamic>?)?.firstOrNull
+                              as Map<String, dynamic>?)?["city"]
+                          as Map<String, dynamic>?)?["name"]
+                      as String?,
               url: event["url"] as String?,
             ),
     ];
+  }
+
+  /// Ticketmaster allows 5 requests a second.
+  @visibleForTesting
+  static Duration betweenArtists = const Duration(milliseconds: 250);
+
+  /// How long to wait before asking again when over that limit anyway.
+  @visibleForTesting
+  static Duration busyRetry = const Duration(seconds: 2);
+
+  /// The most notifications one check sends; the rest come with the next ones.
+  static const _mostAtOnce = 5;
+
+  /// The concerts already announced or seen, with their dates, so none is announced twice or never. Null when there was
+  /// no check yet, or only by a version that didn't keep these and didn't find artists with a space in their name.
+  static Future<Map<String, String>?> _seen() async {
+    try {
+      final json = jsonDecode(await (await _file).readAsString()) as Map<String, dynamic>;
+      if (json["seen"] case final Map<String, dynamic> seen) return seen.cast<String, String>();
+    } catch (_) {
+      // None yet.
+    }
+    return null;
   }
 
   /// Looks for shows by your top artists. New ones get a notification (if enabled). Returns all found, soonest first.
@@ -170,6 +199,7 @@ class ConcertService {
     final key = settings.apiKey;
     if (key == null) return [];
     final artists = topArtists(await ListeningLogService.load(forLearning: true), DateTime.now());
+    final before = await saved();
     final found = <Concert>[];
     for (final artist in artists) {
       final uri = Uri.parse(_api).replace(
@@ -183,39 +213,56 @@ class ConcertService {
           "size": "20",
         },
       );
-      final response = await http.get(uri).timeout(const Duration(seconds: 15));
-      if (response.statusCode == 401) throw Exception("Ticketmaster didn't accept the API key");
+      var response = await http.get(uri).timeout(const Duration(seconds: 15));
       if (response.statusCode == 429) {
-        // Over the rate limit: try again a bit slower.
-        await Future<void>.delayed(const Duration(seconds: 2));
-        continue;
+        await Future<void>.delayed(busyRetry);
+        response = await http.get(uri).timeout(const Duration(seconds: 15));
       }
-      if (response.statusCode != 200) continue;
-      found.addAll(parse(jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>, artist));
-      // Ticketmaster allows 5 requests a second.
-      await Future<void>.delayed(const Duration(milliseconds: 250));
+      if (response.statusCode == 401) throw Exception("Ticketmaster didn't accept the API key");
+      if (response.statusCode == 200) {
+        found.addAll(parse(jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>, artist));
+      } else {
+        _logger.info("Ticketmaster answered ${response.statusCode} for $artist");
+        // What was found before still counts.
+        found.addAll(before.where((concert) => concert.artist == artist));
+      }
+      await Future<void>.delayed(betweenArtists);
     }
     final concerts = {for (final concert in found) concert.id: concert}.values.sortedBy((concert) => concert.date);
 
-    final known = {for (final concert in await saved()) concert.id};
+    final known = await _seen();
+    final seen = {...?known};
     final file = await _file;
-    final firstCheck = !await file.exists();
-    await file.writeAsString(
+    // The very first check would announce everything at once; only later announcements are news.
+    final announces = notify && settings.notify && known != null;
+    final news = concerts.where((concert) => !seen.containsKey(concert.id)).toList();
+    final announced = announces ? news.take(_mostAtOnce).toList() : <Concert>[];
+    for (final concert in concerts) {
+      // Also a new date for one that was postponed, so it isn't forgotten after the old one.
+      if (!announces || seen.containsKey(concert.id)) seen[concert.id] = concert.date.toIso8601String();
+    }
+    final yesterday = DateTime.now().subtract(const Duration(days: 1)).toIso8601String();
+    seen.removeWhere((id, date) => date.compareTo(yesterday) < 0);
+    final checked = DateTime.now().millisecondsSinceEpoch;
+    Future<void> save() => SafeFile.write(
+      file,
       jsonEncode({
-        "checked": DateTime.now().millisecondsSinceEpoch,
+        "checked": checked,
         "concerts": [for (final concert in concerts) concert.toJson()],
+        "seen": seen,
       }),
     );
-    // The very first check would announce everything at once; only later announcements are news.
-    if (notify && settings.notify && !firstCheck) {
-      for (final concert in concerts.where((concert) => !known.contains(concert.id)).take(5)) {
-        await _notify(concert);
-      }
+    await save();
+    for (final concert in announced) {
+      // Only then: one that couldn't be announced comes with the next check.
+      if (!await _notify(concert)) continue;
+      seen[concert.id] = concert.date.toIso8601String();
+      await save();
     }
     return concerts;
   }
 
-  static Future<void> _notify(Concert concert) async {
+  static Future<bool> _notify(Concert concert) async {
     try {
       await _channel.invokeMethod("concert", {
         "id": concert.id.hashCode & 0x7fffffff,
@@ -227,8 +274,10 @@ class ConcertService {
         ].where((part) => part.isNotEmpty).join(" · "),
         "url": concert.url,
       });
+      return true;
     } catch (e) {
       _logger.warning("Couldn't announce ${concert.name}", e);
+      return false;
     }
   }
 

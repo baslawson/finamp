@@ -97,11 +97,18 @@ class DjVoiceService {
 
   static DjVoiceProfile _globalProfile = const DjVoiceProfile(), _profile = const DjVoiceProfile();
   static DjVoiceProfile? _deviceProfile;
+
+  /// Told when the DJ settings are changed while a Bluetooth device's own ones apply, to keep them with that device.
+  static Future<void> Function(String device, DjVoiceProfile profile)? onDeviceProfileSaved;
+
+  /// The device whose settings are used instead of the listener's own. Pages showing those load them again.
+  static final device = ValueNotifier<String?>(null);
   static DjVoiceProfile get effectiveProfile => _profile;
-  static Future<void> setDeviceProfile(DjVoiceProfile? profile) => _queueSettingsWrite(() async {
+  static Future<void> setDeviceProfile(DjVoiceProfile? profile, {String? name}) => _queueSettingsWrite(() async {
     _deviceProfile = profile;
     _applyProfile();
     _start();
+    device.value = profile == null ? null : name;
   });
   static DjVoiceSettings get _settings => _profile.settings;
   static Map<String, DjVoiceProfile> _stationProfiles = {};
@@ -303,15 +310,26 @@ class DjVoiceService {
     await DjJingleStore.remove(id, scope: scope);
   }
 
-  static Future<void> saveProfile(DjVoiceProfile profile, {String? stationId}) {
+  /// [shownFor] is the device [profile] was loaded for (null for the listener's own), for a page that saves later than
+  /// the change was made. Otherwise it's the one that's connected now.
+  static Future<void> saveProfile(DjVoiceProfile profile, {String? stationId, ({String? device})? shownFor}) {
     final scope = RadioPreferencesStore.scope;
+    // Whose settings these are, also when a device connects or goes before it's their turn.
+    final owner = shownFor == null ? device.value : shownFor.device;
+    final own = shownFor == null ? _deviceProfile == null : shownFor.device == null;
+    Future<void>? kept;
+    var away = false;
     return _queueSettingsWrite(() async {
       if (scope != RadioPreferencesStore.scope) throw StateError('The active account changed.');
       await _ensureProfileScope();
-      if (stationId == null && _deviceProfile != null) {
-        _deviceProfile = profile;
-        _applyProfile();
-        _start();
+      if (stationId == null && !own) {
+        away = owner != device.value || _deviceProfile == null;
+        if (!away) {
+          _deviceProfile = profile;
+          _applyProfile();
+          _start();
+        }
+        if (owner != null) kept = onDeviceProfileSaved?.call(owner, profile);
         return;
       }
       if (stationId == null) {
@@ -326,6 +344,11 @@ class DjVoiceService {
       } else {
         await DjVoicePreferences.saveStations(scope, Map.of(_stationProfiles));
       }
+      // Not waited for in the queue: a change of device waits for that.
+    }).then((_) async {
+      await kept;
+      // Back by now, with the settings from before this change.
+      if (away && owner != null && owner == device.value) await setDeviceProfile(profile, name: owner);
     });
   }
 

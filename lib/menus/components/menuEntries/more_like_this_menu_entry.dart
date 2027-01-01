@@ -67,5 +67,7 @@ Future<void> playMoreLike(BaseItemDto seed) async {
       id: "moreLikeThis",
     ),
     order: FinampPlaybackOrder.linear,
+    startingIndex: 0,
+    randomizeGenerated: false,
   );
 }

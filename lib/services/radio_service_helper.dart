@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:math';
+import 'package:finamp/services/listening_preferences.dart';
+import 'package:finamp/services/server_health_guard.dart';
 import 'package:finamp/services/shuffle_randomness.dart';
 
 import 'package:collection/collection.dart';
@@ -37,10 +39,12 @@ import 'audio_service_helper.dart';
 final _radioLogger = Logger("Radio");
 final _radioRandom = Random();
 
+/// Enough (10 or more) tracks of at least ~2 minutes to fill the entire precache buffer.
+int get _minUpcomingRadioTracks => max(10, FinampSettingsHelper.finampSettings.bufferDuration.inMinutes ~/ 2);
+
 /// Returns the amount of tracks that are needed to fill up the radio queue
 int calculateRadioTracksNeeded() {
-  // fetch enough (10 or more) tracks of at least ~2 minutes to fill the entire precache buffer
-  final minUpcomingRadioTracks = max(10, FinampSettingsHelper.finampSettings.bufferDuration.inMinutes ~/ 2);
+  final minUpcomingRadioTracks = _minUpcomingRadioTracks;
   final queueService = GetIt.instance<QueueService>();
   final currentQueue = queueService.getQueue();
   if (FinampSettingsHelper.finampSettings.radioEnabled) {
@@ -67,6 +71,10 @@ final radioStateProvider = Provider<RadioCacheState?>((ref) {
 
 final _radioRefillGate = RadioRefillGate();
 int _radioGeneration = 0;
+
+/// Counts what the listener asked for: Radio started or retuned, something else played, the queue cleared. Unlike
+/// [_radioGeneration] it stays the same when only the song playing changes, so a mix being started isn't dropped then.
+int _radioRequests = 0;
 
 List<BaseItemDto> _radioBlocked(FinampQueueInfo queue, RadioMode mode, {bool recent = true}) => [
   ?queue.currentTrack?.baseItem,
@@ -235,9 +243,9 @@ int _radioTracksNeededForInitialQueue(RadioMode radioMode) => switch (radioMode)
 
 Future<void> startRadioPlayback(BaseItemDto source) async {
   final pendingPreview = generateRadioPreview(source);
-  final generation = _radioGeneration;
+  final request = _radioRequests;
   final preview = await pendingPreview;
-  if (generation != _radioGeneration) return;
+  if (request != _radioRequests) return;
   await startRadioPlaybackWithTracks(source, preview.radioMode, preview.tracks);
 }
 
@@ -251,7 +259,7 @@ Future<({RadioMode radioMode, List<BaseItemDto> tracks})> generateRadioPreview(
 
   invalidateRadioCache(); // we're starting a new queue, any older state is invalid now
   final localResult = _radioCacheStateStream.value!.copyWith(generating: true, failed: false);
-  final generation = _radioGeneration;
+  final request = _radioRequests;
   _radioCacheStateStream.add(localResult);
 
   List<BaseItemDto> generatedTracks = [];
@@ -261,7 +269,7 @@ Future<({RadioMode radioMode, List<BaseItemDto> tracks})> generateRadioPreview(
       overrideSeedItem: source,
       forNewQueue: true,
       radioMode: selectedRadioMode,
-      isCurrent: () => generation == _radioGeneration,
+      isCurrent: () => request == _radioRequests,
     );
   } catch (e) {
     _radioLogger.warning("Couldn't generate radio tracks: $e");
@@ -270,7 +278,7 @@ Future<({RadioMode radioMode, List<BaseItemDto> tracks})> generateRadioPreview(
   if (identical(localResult, _radioCacheStateStream.value)) {
     _radioCacheStateStream.add(localResult.copyWith(generating: false));
   }
-  if (generation != _radioGeneration) return (radioMode: selectedRadioMode, tracks: <BaseItemDto>[]);
+  if (request != _radioRequests) return (radioMode: selectedRadioMode, tracks: <BaseItemDto>[]);
   final preview = RadioQueue.initial(
     source,
     generatedTracks,
@@ -297,10 +305,14 @@ Future<void> startRadioPlaybackWithTracks(
     RadioMode.reshuffle => tracks.length + 1, // append the full shuffled source after the picked song
     _ => radioTracksNeededForInitialQueue,
   };
+  final request = _radioRequests;
   final queueService = GetIt.instance<QueueService>();
+  final preferences = await RadioPreferencesStore.load();
+  await PlayedRecently.ensureLoaded();
+  // The listener started something else meanwhile.
+  if (request != _radioRequests) return;
   final current = keepCurrentTrack ? queueService.getCurrentTrack()?.baseItem : null;
   final first = startingTrack ?? (BaseItemDtoType.fromItem(source) == BaseItemDtoType.track ? source : null);
-  await PlayedRecently.ensureLoaded();
   final allowRepeats = RadioQueue.allowsArtistRepeats(
     radioMode,
     QueueItemSource.fromBaseItem(source, type: QueueItemSourceType.radio),
@@ -335,7 +347,6 @@ Future<void> startRadioPlaybackWithTracks(
   );
   _radioCacheStateStream.add(localResult);
 
-  final preferences = await RadioPreferencesStore.load();
   final radioSource = QueueItemSource(
     type: QueueItemSourceType.radio,
     name: QueueItemSourceName(
@@ -384,9 +395,110 @@ Future<void> startRadioPlaybackWithTracks(
   unawaited(maybeAddRadioTracks());
 }
 
+/// Radio found no songs for a new setting, so the queue was left as it is.
+class NoRadioTracksException implements Exception {
+  const NoRadioTracksException();
+}
+
+/// Chooses Radio's songs again for the settings as they are now, or for [seed], which also turns Radio on in similar
+/// mode. The new songs are fetched before the old ones go: with none, [NoRadioTracksException] is thrown and nothing
+/// changes.
+Future<void> retuneRadio({BaseItemDto? seed}) async {
+  final queueService = GetIt.instance<QueueService>();
+  final queue = queueService.getQueue();
+  final mode = seed != null ? RadioMode.similar : FinampSettingsHelper.finampSettings.radioMode;
+  // Starting Radio for a song replaces everything still to come.
+  bool replaceQueued() => seed != null && !FinampSettingsHelper.finampSettings.radioEnabled;
+  // Whether any of [found] can follow what stays in the queue: not the same artist again, or a song just heard.
+  bool canFollow(List<BaseItemDto> found) {
+    final now = queueService.getQueue();
+    final leaving = replaceQueued()
+        ? now.queue
+        : now.queue.where((item) => item.source.type == QueueItemSourceType.radio);
+    if (leaving.isEmpty) return found.isNotEmpty;
+    final staying = FinampQueueInfo(
+      id: now.id,
+      previousTracks: now.previousTracks,
+      currentTrack: now.currentTrack,
+      nextUp: now.nextUp,
+      queue: [
+        if (!replaceQueued())
+          for (final item in now.queue)
+            if (item.source.type != QueueItemSourceType.radio) item,
+      ],
+      source: now.source,
+      saveState: now.saveState,
+      sourceLibrary: now.sourceLibrary,
+    );
+    return RadioQueue.select(
+      found,
+      needed: 1,
+      allowArtistRepeats: RadioQueue.allowsArtistRepeats(
+        mode,
+        seed == null ? now.source : QueueItemSource.fromBaseItem(seed, type: QueueItemSourceType.radio),
+      ),
+      blocked: _radioBlocked(staying, mode),
+      previous: _radioTail(staying),
+    ).selected.isNotEmpty;
+  }
+
+  List<BaseItemDto> tracks = [];
+  if (queue.fullQueue.isNotEmpty) {
+    final request = _radioRequests;
+    bool current() => request == _radioRequests && queueService.getQueue().id == queue.id;
+    final from =
+        seed ??
+        switch (mode) {
+          // What's after the song playing goes, so it follows that one.
+          RadioMode.continuous => queue.currentTrack?.baseItem,
+          RadioMode.albumMix => activeRadioSeed(queue, mode),
+          RadioMode.similar || RadioMode.random || RadioMode.reshuffle => null,
+        };
+    // Other songs than the ones in the queue now, or those again when there are no others.
+    for (final again in [false, true]) {
+      if (tracks.isNotEmpty || !current()) break;
+      try {
+        final found = await generateRadioTracks(
+          _minUpcomingRadioTracks,
+          overrideSeedItem: from,
+          forNewQueue: again,
+          radioMode: mode,
+          isCurrent: current,
+        );
+        // Adding them leaves out resting songs and recordings known not to play.
+        await ListeningPreferences.ensureLoaded();
+        final playable = await ServerHealthGuard.filter([
+          for (final item in found)
+            if (ListeningPreferences.permits(item)) item,
+        ]);
+        if (current() && canFollow(playable)) tracks = playable;
+      } catch (e) {
+        _radioLogger.warning("Couldn't generate radio tracks for the new settings: $e");
+      }
+    }
+    // The listener started something else, cleared the queue or turned Radio off meanwhile.
+    if (!current()) return;
+    if (tracks.isEmpty) throw const NoRadioTracksException();
+  }
+  final replace = replaceQueued();
+  if (seed != null) FinampSetters.setRadioMode(mode);
+  toggleRadio(true);
+  await queueService.retuneRadio(seed: seed, replaceQueued: replace, tracks: tracks);
+}
+
+/// Songs already fetched for the radio as it is set now, used before any others.
+void offerRadioTracks(List<BaseItemDto> tracks) {
+  final state = _radioCacheStateStream.valueOrNull;
+  if (tracks.isEmpty || state == null || state.loading || !state.isStillValid()) return;
+  _radioCacheStateStream.add(state.copyWith(tracks: [...tracks, ...state.tracks]));
+}
+
 void invalidateRadioCache({bool resetRetry = true}) {
   _radioGeneration++;
-  if (resetRetry) _radioRefillGate.reset();
+  if (resetRetry) {
+    _radioRequests++;
+    _radioRefillGate.reset();
+  }
   final radioMode = FinampSettingsHelper.finampSettings.radioMode;
   final radioState = FinampSettingsHelper.finampSettings.radioEnabled;
   final queue = GetIt.instance<QueueService>().getQueue();

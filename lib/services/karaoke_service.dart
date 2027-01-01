@@ -5,9 +5,15 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/analyzer_service.dart';
+import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/loudness_normalization.dart';
+import 'package:finamp/services/lrclib_service.dart';
+import 'package:get_it/get_it.dart';
 import 'package:http/http.dart' as http;
+import 'package:logging/logging.dart';
 import 'package:path_provider/path_provider.dart';
+
+final _logger = Logger('KaraokeService');
 
 enum KaraokeState { missing, queued, processing, ready, failed }
 
@@ -341,6 +347,27 @@ class KaraokeService {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Lyrics to sing [item] with, for keeping with it: those kept before, the server's or LRCLIB's, synced ones first.
+  /// Null when there are none to be had now.
+  Future<LyricDto?> findLyrics(BaseItemDto item) async {
+    bool synced(LyricDto? lyrics) => lyrics?.lyrics?.any((line) => line.start != null) ?? false;
+    LyricDto? found;
+    for (final source in <Future<LyricDto?> Function()>[
+      () => savedLyrics(item.id.raw),
+      () => GetIt.instance<JellyfinApiHelper>().getLyrics(itemId: item.id),
+      () => LrclibService.lookUp(item),
+    ]) {
+      try {
+        final lyrics = await source();
+        if (synced(lyrics)) return lyrics;
+        found ??= lyrics;
+      } catch (e) {
+        _logger.info("No lyrics for '${item.name}' from one of the places: $e");
+      }
+    }
+    return found;
   }
 
   Future<void> saveOfflineDetails(BaseItemDto item, LyricDto? lyrics) async {

@@ -48,6 +48,13 @@ class DeviceSoundProfiles {
       // user's baseline before handling this launch's device connections.
       final saved = await prefs.getString('deviceSoundBaseline');
       if (saved != null) {
+        // What was changed for the device since it connected. The DJ's settings were kept as they were changed.
+        final device = await prefs.getString('deviceSoundActive');
+        if (_profiles[device] case final profile?) {
+          _profiles[device!] = {...await capture(), 'dj': profile['dj']};
+          await _save();
+        }
+        await prefs.remove('deviceSoundActive');
         _baseline = Map<String, dynamic>.from(jsonDecode(saved) as Map);
         await _apply(_baseline!);
         await prefs.remove('deviceSoundBaseline');
@@ -57,10 +64,19 @@ class DeviceSoundProfiles {
       _log.warning('Could not restore a sound profile', error);
     }
     _initialized = true;
+    DjVoiceService.onDeviceProfileSaved = _keepDj;
     CarModeService.connectedChanges.stream.listen((devices) {
       unawaited(_run(() => _connect(devices)).catchError((Object e) => _log.warning('Sound profile change failed', e)));
     });
     await _connect(CarModeService.connectedDevices);
+  });
+
+  /// Keeps DJ settings changed for [device] with it at once, as only the DJ has them.
+  static Future<void> _keepDj(String device, DjVoiceProfile profile) => _run(() async {
+    final saved = _profiles[device];
+    if (saved == null) return;
+    _profiles[device] = {...saved, 'dj': profile.toJson()};
+    await _save();
   });
 
   static Future<Map<String, dynamic>> capture() async {
@@ -111,12 +127,20 @@ class DeviceSoundProfiles {
     final next = enabled ? choose(connected, _profiles.keys, active) : null;
     if (next == active && (next != null || _baseline == null)) return;
     final prefs = SharedPreferencesAsync();
+    // Changes made while a device was connected are that device's.
+    if (active != null && _profiles.containsKey(active)) {
+      _profiles[active!] = await capture();
+      await _save();
+    }
+    // Not while the settings are being replaced: then they're no device's.
+    await prefs.remove('deviceSoundActive');
     if (next != null) {
       if (_baseline == null) {
         _baseline = await capture();
         await prefs.setString('deviceSoundBaseline', jsonEncode(_baseline));
       }
-      await _apply(_profiles[next]!, device: true);
+      await _apply(_profiles[next]!, device: next);
+      await prefs.setString('deviceSoundActive', next);
     } else if (_baseline != null) {
       await _apply(_baseline!);
       _baseline = null;
@@ -126,7 +150,7 @@ class DeviceSoundProfiles {
     changed.value++;
   }
 
-  static Future<void> _apply(Map<String, dynamic> snapshot, {bool device = false}) async {
+  static Future<void> _apply(Map<String, dynamic> snapshot, {String? device}) async {
     final settings = FinampSettingsHelper.finampSettings;
     settings.volumeNormalizationActive = snapshot['enabled'] as bool? ?? true;
     settings.normalizationLevel = ((snapshot['level'] as num?)?.toInt() ?? 1).clamp(0, 2);
@@ -145,7 +169,8 @@ class DeviceSoundProfiles {
     }
     final dj = snapshot['dj'];
     await DjVoiceService.setDeviceProfile(
-      device && dj is Map ? DjVoiceProfile.fromJson(Map<String, dynamic>.from(dj)) : null,
+      device != null && dj is Map ? DjVoiceProfile.fromJson(Map<String, dynamic>.from(dj)) : null,
+      name: device,
     );
     await GenreEqService.setEnabled(snapshot['genreEq'] == true);
     final equalizer = GetIt.instance<MusicPlayerBackgroundTask>().equalizer;

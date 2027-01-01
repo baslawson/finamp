@@ -6,6 +6,7 @@ import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/ai_service.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
+import 'package:finamp/services/safe_file.dart';
 import 'package:get_it/get_it.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -88,9 +89,11 @@ class LinerNotesService {
       ..writeln("Tracks: ${tracks.map((track) => track.name).join("; ")}")
       ..writeln()
       ..writeln("Albums in the listener's library (index|album|artist):")
-      ..writeln([
-        for (var i = 0; i < candidates.length; i++) "$i|${candidates[i].name}|${candidates[i].albumArtist ?? ""}",
-      ].join("\n"))
+      ..writeln(
+        [
+          for (var i = 0; i < candidates.length; i++) "$i|${candidates[i].name}|${candidates[i].albumArtist ?? ""}",
+        ].join("\n"),
+      )
       ..writeln()
       ..writeln(
         "Return: story (2-4 short paragraphs separated by blank lines, at most 220 words), highlights (2-4 "
@@ -137,12 +140,7 @@ class LinerNotesService {
           if (index >= 0 && index < candidates.length) candidates[index.toInt()].id.raw,
       ],
     );
-    await (await _file(album.id.raw)).writeAsString(jsonEncode(notes.toJson()));
+    await SafeFile.write(await _file(album.id.raw), jsonEncode(notes.toJson()));
     return notes;
-  }
-
-  static Future<void> forget(BaseItemDto album) async {
-    final file = await _file(album.id.raw);
-    if (await file.exists()) await file.delete();
   }
 }

@@ -225,6 +225,20 @@ void main() {
       expect(concerts.map((concert) => concert.id), ["1"]);
       expect(concerts.single.venue, "Ziggo Dome");
       expect(concerts.single.city, "Amsterdam");
+      for (final (artist, attraction, found) in [
+        ("Arctic Monkeys", "Arctic Monkeys", true),
+        ("Beyoncé", "Beyoncé", true),
+        ("Beyonce", "Beyoncé", true),
+        ("Simon & Garfunkel", "Simon & Garfunkel", true),
+        ("Nirvana", "Nirvana and Friends", false),
+      ]) {
+        final shows = ConcertService.parse({
+          "_embedded": {
+            "events": [event("1", attraction)],
+          },
+        }, artist);
+        expect(shows, hasLength(found ? 1 : 0), reason: "$artist: $attraction");
+      }
     });
   });
 }

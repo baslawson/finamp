@@ -1,6 +1,7 @@
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/radio_preferences.dart';
 import 'package:finamp/services/server_hub_service.dart';
+import 'package:flutter/foundation.dart';
 
 /// Best effort: a server outage never blocks a locally available mix.
 class ServerHealthGuard {
@@ -37,6 +38,13 @@ class ServerHealthGuard {
       if (_scope == scope) _refresh = DateTime.now().add(const Duration(minutes: 5));
     }
     return _scope == scope ? _blocked : {};
+  }
+
+  @visibleForTesting
+  static void assume(Set<String> blocked) {
+    _scope = RadioPreferencesStore.scope;
+    _blocked = blocked;
+    _refresh = DateTime.now().add(const Duration(minutes: 5));
   }
 
   static List<BaseItemDto> apply(List<BaseItemDto> items, Set<String> blocked) =>

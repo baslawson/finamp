@@ -92,10 +92,10 @@ Which songs contain them? Give up to 5 candidates, most likely first. For each, 
     final matches = await Future.wait([
       for (final candidate in candidates)
         () async {
-          final (plain, track) = await (
-            LrclibService.plainLyrics(candidate.song.title, candidate.song.artist),
-            LibraryMatcher.find(candidate.song),
-          ).wait;
+          // Gives null rather than failing, so a lost connection is the library search's to report.
+          final lyricsFound = LrclibService.plainLyrics(candidate.song.title, candidate.song.artist);
+          final track = await LibraryMatcher.find(candidate.song);
+          final plain = await lyricsFound;
           return LyricsMatch(
             song: candidate.song,
             line: candidate.line,
