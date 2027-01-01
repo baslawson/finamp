@@ -194,6 +194,13 @@ class _Player extends Fake implements MusicPlayerBackgroundTask {
   Completer<void>? moving;
 
   @override
+  Future<bool> appendFinampQueueItems(List<FinampQueueItem> queueItems, {bool Function()? isCurrent}) async {
+    order.insert(sources.length, queueItems.length);
+    sources.addAll([for (final item in queueItems) AudioSource.uri(Uri.parse('file:///unused/${item.id}'), tag: item)]);
+    return true;
+  }
+
+  @override
   Future<void> removeFinampQueueItemAt(int index) async {
     sources.removeAt(index);
     order.removeRange(index, index + 1);
@@ -513,6 +520,24 @@ void main() {
       });
     });
 
+    test('or the ones replaced, when only those are to go', () async {
+      await exercise((queue, player) async {
+        final [now, a, mine, b] = [for (final letter in ['a', 'b', 'c', 'd']) letter * 32];
+        await put(queue, player, [now, a, mine, b]);
+        final upcoming = [...queue.getQueue().queue];
+        final slice = PlayableSlice.simple([tracks[1]], QueueService.savedQueueSource);
+        // Besides the queue as it is now.
+        int kept() => Hive.box<FinampStorableQueueInfo>('Queues').keys.where((key) => key != 'latest').length;
+        await queue.replaceUpcoming(slice, leaving: const []);
+        await queue.replaceUpcoming(slice, leaving: [upcoming.first, upcoming.last]);
+        expect(player.playing, [now, mine, linear[1], linear[1]]);
+        expect(kept(), 0);
+        await queue.replaceUpcoming(slice);
+        expect(player.playing, [now, linear[1]]);
+        expect(kept(), 1);
+      });
+    });
+
     test('or everything queued, for another station', () async {
       await exercise((queue, player) async {
         await put(queue, player, ['a', 'b', 'now', 'c', 'd'], shuffled: [2, 4, 0, 3, 1]);
@@ -656,6 +681,26 @@ void main() {
       // Shuffled beforehand, its first song is where it starts.
       expect((await slice(SliceShuffleState.preShuffled).resolve()).startingIndex, 0);
       expect((await slice(SliceShuffleState.playerShuffled).resolve()).startingIndex, 2);
+    });
+  });
+
+  test("a list that isn't wanted any more once it's ready doesn't replace the queue", () async {
+    await exercise((queue, player) async {
+      Future<void> start(int song, {bool Function()? stillWanted}) => queue.startPlayback(
+        items: [tracks[song]],
+        source: QueueService.savedQueueSource,
+        order: FinampPlaybackOrder.linear,
+        beginPlaying: false,
+        stillWanted: stillWanted,
+      );
+      await start(0, stillWanted: () => true);
+      expect(player.playing, [linear[0]]);
+      await start(1, stillWanted: () => false);
+      expect(player.playing, [linear[0]]);
+      // Something else was started since.
+      var asked = false;
+      await Future.wait([start(1, stillWanted: () => asked = true), start(2)]);
+      expect((player.playing.single, asked), (linear[2], false));
     });
   });
 

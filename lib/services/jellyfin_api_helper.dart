@@ -26,6 +26,7 @@ import '../models/jellyfin_models.dart';
 import '../setup_logging.dart';
 import 'downloads_service.dart';
 import 'downloads_service_backend.dart';
+import 'favorite_provider.dart';
 import 'finamp_settings_helper.dart';
 import 'finamp_user_helper.dart';
 import 'package:finamp/services/genre_editor.dart';
@@ -690,7 +691,9 @@ class JellyfinApiHelper {
 
   /// Authenticates a user using Quick Connect and saves the login details
   Future<void> authenticateWithQuickConnect(QuickConnectState quickConnectState) async {
-    var response = await jellyfinApi.authenticateWithQuickConnect({"Secret": quickConnectState.secret ?? ""});
+    var response = await jellyfinApi
+        .authenticateWithQuickConnect({"Secret": quickConnectState.secret ?? ""})
+        .timeout(loginPatience);
 
     AuthenticationResult newUserAuthenticationResult = AuthenticationResult.fromJson(response as Map<String, dynamic>);
 
@@ -706,9 +709,14 @@ class JellyfinApiHelper {
     );
 
     await _finampUserHelper.saveUser(newUser);
+    // Hearts changed since are kept, and were the last account's.
+    GetIt.instance<ProviderContainer>().invalidate(isFavoriteProvider);
     baseUrlTemp =
         null; // Clear the temporary base URL after authentication, since this has priority over the regular URL
   }
+
+  /// How long a login waits for the server: until then, nothing else can be done on its page.
+  static const loginPatience = Duration(seconds: 30);
 
   /// Authenticates a user and saves the login details
   Future<void> authenticateViaName({required String username, String? password}) async {
@@ -716,9 +724,9 @@ class JellyfinApiHelper {
 
     // Some users won't have a password.
     if (password == null) {
-      response = await jellyfinApi.authenticateViaName({"Username": username});
+      response = await jellyfinApi.authenticateViaName({"Username": username}).timeout(loginPatience);
     } else {
-      response = await jellyfinApi.authenticateViaName({"Username": username, "Pw": password});
+      response = await jellyfinApi.authenticateViaName({"Username": username, "Pw": password}).timeout(loginPatience);
     }
 
     AuthenticationResult newUserAuthenticationResult = AuthenticationResult.fromJson(response as Map<String, dynamic>);
@@ -735,6 +743,8 @@ class JellyfinApiHelper {
     );
 
     await _finampUserHelper.saveUser(newUser);
+    // Hearts changed since are kept, and were the last account's.
+    GetIt.instance<ProviderContainer>().invalidate(isFavoriteProvider);
     baseUrlTemp =
         null; // Clear the temporary base URL after authentication, since this has priority over the regular URL
   }

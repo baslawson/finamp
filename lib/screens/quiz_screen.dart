@@ -4,6 +4,8 @@ import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/music_player_background_task.dart';
+import 'package:finamp/services/network_status.dart';
+import 'package:finamp/services/playback_recovery.dart';
 import 'package:finamp/services/quiz_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
@@ -20,7 +22,11 @@ class QuizScreen extends StatefulWidget {
   State<QuizScreen> createState() => _QuizScreenState();
 }
 
-enum _Stage { setup, loading, question, answered, done }
+/// Whether a question's song didn't load for want of a connection, rather than because of the song.
+@visibleForTesting
+bool quizConnectionFailed(Object error) => isConnectionFailure(error) || NetworkStatus.isNetworkFailure(error);
+
+enum _Stage { setup, loading, offline, question, answered, done }
 
 class _QuizScreenState extends State<QuizScreen> {
   static const _decades = [1960, 1970, 1980, 1990, 2000, 2010, 2020];
@@ -86,6 +92,9 @@ class _QuizScreenState extends State<QuizScreen> {
     try {
       await _player.load(question);
     } catch (e) {
+      if (!mounted) return;
+      // Without a connection none of them would load: this one waits.
+      if (quizConnectionFailed(e)) return setState(() => _stage = _Stage.offline);
       // Unplayable file: skip this one.
       if (_index + 1 < _questions.length) {
         _questions.removeAt(_index);
@@ -135,6 +144,19 @@ class _QuizScreenState extends State<QuizScreen> {
         child: switch (_stage) {
           _Stage.setup => _setup(context),
           _Stage.loading => const Center(child: CircularProgressIndicator()),
+          _Stage.offline => Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 16,
+                children: [
+                  Text(context.l10n.connectionFailed, textAlign: TextAlign.center),
+                  FilledButton(onPressed: _ask, child: Text(context.l10n.retry)),
+                ],
+              ),
+            ),
+          ),
           _Stage.question || _Stage.answered => _questionView(context),
           _Stage.done => _results(context),
         },
@@ -192,16 +214,14 @@ class _QuizScreenState extends State<QuizScreen> {
         const SizedBox(height: 20),
         Text(l10n.quizRounds(_rounds), style: textTheme.titleMedium),
         SegmentedButton<int>(
-          segments: [for (final count in [5, 10, 15]) ButtonSegment(value: count, label: Text("$count"))],
+          segments: [
+            for (final count in [5, 10, 15]) ButtonSegment(value: count, label: Text("$count")),
+          ],
           selected: {_rounds},
           onSelectionChanged: (selection) => setState(() => _rounds = selection.first),
         ),
         const SizedBox(height: 32),
-        FilledButton.icon(
-          onPressed: _start,
-          icon: const Icon(TablerIcons.player_play),
-          label: Text(l10n.quizStart),
-        ),
+        FilledButton.icon(onPressed: _start, icon: const Icon(TablerIcons.player_play), label: Text(l10n.quizStart)),
       ],
     );
   }
@@ -309,11 +329,7 @@ class _QuizScreenState extends State<QuizScreen> {
               trailing: Text(l10n.quizScore(_scores[player]), style: textTheme.titleMedium),
             ),
         const SizedBox(height: 24),
-        FilledButton.icon(
-          onPressed: _start,
-          icon: const Icon(TablerIcons.reload),
-          label: Text(l10n.quizPlayAgain),
-        ),
+        FilledButton.icon(onPressed: _start, icon: const Icon(TablerIcons.reload), label: Text(l10n.quizPlayAgain)),
         TextButton(onPressed: () => setState(() => _stage = _Stage.setup), child: Text(l10n.quizChangeSettings)),
       ],
     );

@@ -18,7 +18,7 @@ import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/song_duplicates.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
@@ -54,6 +54,26 @@ class RunningService {
   /// Tempo (BPM) of the playing song, if known.
   static final currentTempo = BehaviorSubject<double?>.seeded(null);
 
+  /// While it looks for songs to start with, which can take minutes when the AI has to guess their tempos.
+  static final starting = BehaviorSubject<bool>.seeded(false);
+
+  /// Whether it fills the queue it started (see [sourceId]).
+  static bool get choosesSongs => active.value || _launching;
+  static bool _launching = false;
+
+  /// Gives up a start that hasn't found its songs yet; a run goes on.
+  static Future<void> cancelStart() async {
+    if (starting.value && !active.value && !_replacing) await stop();
+  }
+
+  /// Whether its songs are taking the queue's place. Given up then, they'd play on without a run.
+  static bool _replacing = false;
+
+  /// Goes up when it's started or stopped: whatever an earlier start still waited for isn't wanted any more.
+  static int _request = 0;
+
+  /// The pace set by hand, or null while it follows the steps.
+  static double? get manualPace => _manualPace;
   static double? _manualPace;
   static StreamSubscription<dynamic>? _stepSubscription;
   static StreamSubscription<String?>? _trackSubscription;
@@ -65,7 +85,7 @@ class RunningService {
   static final Set<String> _used = {};
 
   static Future<bool> sensorAvailable() async {
-    if (!Platform.isAndroid) return false;
+    if (defaultTargetPlatform != TargetPlatform.android) return false;
     try {
       return await _methods.invokeMethod<bool>("isAvailable") ?? false;
     } catch (_) {
@@ -206,9 +226,24 @@ class RunningService {
     return tempos;
   }
 
-  /// Starts running mode. With [manualPace], the music follows that pace instead of the step sensor.
+  /// Starts running mode. With [manualPace], the music follows that pace instead of the step sensor. Nothing starts when
+  /// it's stopped, started again or something else is played before the songs are found.
   static Future<void> start({double? manualPace}) async {
-    await stop();
+    final stopped = stop();
+    final request = _request;
+    starting.add(true);
+    try {
+      await stopped;
+      if (request == _request) await _start(request, manualPace);
+    } finally {
+      if (request == _request) starting.add(false);
+    }
+  }
+
+  static Future<void> _start(int request, double? manualPace) async {
+    final queue = GetIt.instance<QueueService>();
+    final played = queue.playbackRequests;
+    bool wanted() => request == _request && queue.playbackRequests == played;
     _manualPace = manualPace;
     pace.add(manualPace ?? cadence.value ?? defaultPace);
 
@@ -222,22 +257,19 @@ class RunningService {
           limit: 400,
         ) ??
         [];
+    if (!wanted()) return;
     if (pool.isEmpty) throw const RunningException(RunningProblem.noSongs);
-    _tempos = await _loadTempos(pool);
+    final tempos = await _loadTempos(pool);
+    if (!wanted()) return;
+    _tempos = tempos;
     _pool = pool.where((track) => _tempos.containsKey(track.id.raw)).toList();
     if (_pool.length < 12) throw const RunningException(RunningProblem.noTempos);
     _used.clear();
 
-    if (manualPace == null && await sensorAvailable() && (await Permission.activityRecognition.request()).isGranted) {
-      _stepTimes.clear();
-      _stepsAtLastTick = 0;
-      _stepSubscription = _steps.receiveBroadcastStream().listen((time) {
-        _stepTimes.add((time as num).toInt());
-        if (_stepTimes.length > 200) {
-          _stepTimes.removeRange(0, 100);
-          _stepsAtLastTick = max(0, _stepsAtLastTick - 100);
-        }
-      });
+    if (_manualPace == null) await _countSteps(request);
+    if (!wanted()) {
+      if (request == _request) await stop();
+      return;
     }
 
     final first = pick(
@@ -250,13 +282,21 @@ class RunningService {
     );
     _used.addAll(first.map((track) => track.id.raw));
     _queuedFor = pace.value;
-    await GetIt.instance<QueueService>().startPlayback(
-      items: first,
-      randomizeGenerated: false,
-      source: _source(),
-      order: FinampPlaybackOrder.linear,
-    );
-    active.add(true);
+    _launching = true;
+    _replacing = false;
+    try {
+      await queue.startPlayback(
+        items: first,
+        randomizeGenerated: false,
+        source: _source(),
+        order: FinampPlaybackOrder.linear,
+        stillWanted: () => _replacing = request == _request,
+      );
+      if (request != _request) return;
+      active.add(true);
+    } finally {
+      _launching = _replacing = false;
+    }
     _silentTicks = 0;
 
     final player = GetIt.instance<MusicPlayerBackgroundTask>();
@@ -266,7 +306,33 @@ class RunningService {
       unawaited(_topUp(force: false));
     });
     _timer = Timer.periodic(const Duration(seconds: 3), (_) => _tick());
+
+    // What was changed on the page while the songs loaded.
+    if (_manualPace == null) {
+      await _countSteps(request);
+    } else if (_paceChanged) {
+      await _topUp(force: true);
+    }
   }
+
+  static bool get _paceChanged => (pace.value - _queuedFor).abs() / _queuedFor > 0.03;
+
+  static Future<void> _countSteps(int request) async {
+    if (_stepSubscription != null) return;
+    if (!await sensorAvailable() || !await allowed() || request != _request || _stepSubscription != null) return;
+    _stepTimes.clear();
+    _stepsAtLastTick = 0;
+    _stepSubscription = _steps.receiveBroadcastStream().listen((time) {
+      _stepTimes.add((time as num).toInt());
+      if (_stepTimes.length > 200) {
+        _stepTimes.removeRange(0, 100);
+        _stepsAtLastTick = max(0, _stepsAtLastTick - 100);
+      }
+    });
+  }
+
+  @visibleForTesting
+  static Future<bool> Function() allowed = () async => (await Permission.activityRecognition.request()).isGranted;
 
   static QueueItemSource _source() => QueueItemSource.rawId(
     type: QueueItemSourceType.unknown,
@@ -311,7 +377,13 @@ class RunningService {
   static Future<void> setManualPace(double value) async {
     _manualPace = value;
     pace.add(value);
-    if (active.value && (value - _queuedFor).abs() / _queuedFor > 0.03) await _topUp(force: true);
+    if (active.value && _paceChanged) await _topUp(force: true);
+  }
+
+  /// Follows the steps again, after [setManualPace].
+  static Future<void> followSteps() async {
+    _manualPace = null;
+    if (active.value) await _countSteps(_request);
   }
 
   /// Makes sure the next songs suit the pace: replaces them when the pace changed ([force]), or adds some when few
@@ -322,8 +394,15 @@ class RunningService {
     final info = queue.getQueue();
     // Nothing is added to a queue of something else.
     if (info.currentTrack == null || _endIfReplaced()) return;
-    final upcoming = info.nextUp.length + info.queue.length;
-    if (!force && upcoming >= 2) return;
+    final upcoming = [...info.nextUp, ...info.queue];
+    if (!force && upcoming.length >= 2) return;
+    // Only its own songs: what the listener queued stays. They weren't heard, so they can be chosen again.
+    final leaving = [
+      if (force)
+        for (final item in upcoming)
+          if (item.source.id == sourceId) item,
+    ];
+    _used.removeAll(leaving.map((item) => item.baseItem.id.raw));
     final next = pick(
       _pool,
       _tempos,
@@ -340,10 +419,12 @@ class RunningService {
     }
     _used.addAll(next.map((track) => track.id.raw));
     _queuedFor = pace.value;
-    await queue.replaceUpcoming(PlayableSlice.simple(next, _source()).markPreshuffled());
+    await queue.replaceUpcoming(PlayableSlice.simple(next, _source()).markPreshuffled(), leaving: leaving);
   }
 
   static Future<void> stop() async {
+    _request++;
+    if (starting.value) starting.add(false);
     _timer?.cancel();
     _timer = null;
     await _stepSubscription?.cancel();

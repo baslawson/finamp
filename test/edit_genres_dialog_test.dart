@@ -186,6 +186,27 @@ void main() {
     expect(find.widgetWithText(InputChip, "Sk"), findsNothing);
   });
 
+  testWidgets("Done adds the genre as typed, not another that has it in its name", (tester) async {
+    EditGenresDialog.libraryGenres = () async => [
+      for (final genre in ["Hard Rock", "Hip Hop", "Rock", "Rockabilly"])
+        NameLongIdPair(name: genre, id: BaseItemId("lib-$genre")),
+    ];
+    await open(tester, BaseItemDto(id: const BaseItemId("s2"), name: "Jamming", type: "Audio"));
+    Future<void> enter(String text, List<String> chips) async {
+      await tester.enterText(find.byType(TextField), text);
+      await tester.pumpAndSettle();
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect([for (final chip in tester.widgetList<InputChip>(find.byType(InputChip))) (chip.label as Text).data], chips);
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+    }
+
+    await enter("rock", ["Reggae", "Rock"]);
+    await enter("Rock", ["Reggae", "Rock"]); // it has that one already
+    await enter("Hop", ["Reggae", "Rock", "Hop"]);
+    await enter("Hi", ["Reggae", "Rock", "Hop", "Hip Hop"]);
+  });
+
   testWidgets("many genres on a small screen still fit, by scrolling", (tester) async {
     tester.view.physicalSize = const Size(390, 420);
     tester.view.devicePixelRatio = 1;

@@ -19,6 +19,7 @@ import 'package:finamp/services/item_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/queue_service.dart';
+import 'package:finamp/services/running_service.dart';
 import 'package:finamp/services/radio_tuning.dart';
 import 'package:finamp/services/radio_clock_settings.dart';
 import 'package:finamp/services/genre_mix.dart';
@@ -47,6 +48,8 @@ int calculateRadioTracksNeeded() {
   final minUpcomingRadioTracks = _minUpcomingRadioTracks;
   final queueService = GetIt.instance<QueueService>();
   final currentQueue = queueService.getQueue();
+  // Running mode adds songs by itself, in the runner's tempo.
+  if (RunningService.choosesSongs && currentQueue.source.id == RunningService.sourceId) return 0;
   if (FinampSettingsHelper.finampSettings.radioEnabled) {
     if (![SavedQueueState.saving, SavedQueueState.pendingSave].contains(currentQueue.saveState)) {
       return 0;

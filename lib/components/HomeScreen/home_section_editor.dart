@@ -504,6 +504,8 @@ class _HomeScreenSectionConfigurationMenuState extends ConsumerState<HomeScreenS
           spacing: 4.0,
           children: [
             SortAndFilterEmbeddedMenu(
+              // It keeps what it shows, so another collection's starts anew.
+              key: ValueKey((selectedSectionType, selectedCollection?.id)),
               tabType: selectedSectionType == _SectionType.collection
                   ? collectionContent ?? ContentType.tracks
                   : tabContent,

@@ -64,6 +64,7 @@ class _LoginAuthenticationPageState extends State<LoginAuthenticationPage> {
                   child: SimpleButton(
                     icon: TablerIcons.chevron_left,
                     text: AppLocalizations.of(context)!.backToAccountSelection,
+                    disabled: widget.connectionState?.isAuthenticating ?? false,
                     onPressed: () {
                       Navigator.of(context).pop();
                     },
@@ -76,6 +77,7 @@ class _LoginAuthenticationPageState extends State<LoginAuthenticationPage> {
               CTAMedium(
                 text: AppLocalizations.of(context)!.login,
                 icon: TablerIcons.login_2,
+                disabled: widget.connectionState?.isAuthenticating ?? false,
                 onPressed: () async => await sendForm(),
               ),
             ],
@@ -176,9 +178,8 @@ class _LoginAuthenticationPageState extends State<LoginAuthenticationPage> {
         widget.connectionState!.isAuthenticating = true;
       });
       await loginHelper(username: username!, password: password, context: context);
-      setState(() {
-        widget.connectionState!.isAuthenticating = false;
-      });
+      widget.connectionState!.isAuthenticating = false;
+      if (mounted) setState(() {});
     }
   }
 }

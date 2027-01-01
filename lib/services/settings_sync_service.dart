@@ -117,6 +117,7 @@ class SettingsSyncService extends ChangeNotifier {
     // The alarm, which is set in this phone's own clock.
     "alarmAiPrompt",
     "alarmFadeMinutes",
+    "alarmMixes",
     "alarmPlaylistId",
     "alarmPlaylistName",
     "alarmSource",

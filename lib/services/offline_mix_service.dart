@@ -12,6 +12,7 @@ import 'package:finamp/services/offline_dj_library.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/radio_preferences.dart';
+import 'package:finamp/services/self_repair.dart';
 import 'package:flutter/foundation.dart';
 import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
@@ -24,6 +25,9 @@ class OfflineMixService {
   static final Map<String, int> _generations = {};
   static final Map<String, Future<void>> _jobs = {};
   static Future<void>? _batchTail;
+
+  /// A playlist made for a mix that failed after that, as when the connection was lost.
+  static ({String wanted, BaseItemId id})? _unfinished;
 
   static List<BaseItemDto> snapshot(FinampQueueInfo queue, int limit) {
     if (limit < 1 || limit > 50) throw ArgumentError.value(limit, 'limit');
@@ -44,30 +48,37 @@ class OfflineMixService {
     final api = GetIt.instance<JellyfinApiHelper>();
     final user = GetIt.instance<FinampUserHelper>().currentUserId;
     if (scope != RadioPreferencesStore.scope) throw StateError('The active account changed.');
-    final created = await api.createNewPlaylist(
-      NewPlaylist(
-        name: name.trim(),
-        ids: tracks.map((track) => track.id).toList(),
-        userId: user,
-        mediaType: 'Audio',
-        isPublic: false,
-      ),
-    );
-    if (created.id == null) throw StateError('Jellyfin did not create the playlist.');
-    final playlist = await api.getItemById(created.id!);
-    if (scope != RadioPreferencesStore.scope) throw StateError('The active account changed.');
-    final library = await OfflineDjLibrary.current();
-    final mix = OfflineDjMix(
-      id: const Uuid().v4(),
-      playlist: playlist,
-      tracks: List.unmodifiable(tracks),
-      profile: profile,
-      includeDj: includeDj,
-      stationId: queue.source.djStationId,
-      createdAt: DateTime.now(),
-    );
-    await library.add(mix);
-    return mix;
+    final songs = tracks.map((track) => track.id).toList();
+    final wanted = [scope, name.trim(), for (final song in songs) song.raw].join('\n');
+    var id = _unfinished?.wanted == wanted ? _unfinished!.id : null;
+    _unfinished = null;
+    if (id == null) {
+      final created = await api.createNewPlaylist(
+        NewPlaylist(name: name.trim(), ids: songs, userId: user, mediaType: 'Audio', isPublic: false),
+      );
+      id = created.id;
+    }
+    if (id == null) throw StateError('Jellyfin did not create the playlist.');
+    try {
+      final playlist = await api.getItemById(id);
+      if (scope != RadioPreferencesStore.scope) throw StateError('The active account changed.');
+      final library = await OfflineDjLibrary.current();
+      final mix = OfflineDjMix(
+        id: const Uuid().v4(),
+        playlist: playlist,
+        tracks: List.unmodifiable(tracks),
+        profile: profile,
+        includeDj: includeDj,
+        stationId: queue.source.djStationId,
+        createdAt: DateTime.now(),
+      );
+      await library.add(mix);
+      return mix;
+    } catch (e) {
+      // Trying again takes this playlist, rather than leave it and make another. Not one that's gone since.
+      if (SelfRepair.canPass(e)) _unfinished = (wanted: wanted, id: id);
+      rethrow;
+    }
   }
 
   static void cancel(OfflineDjMix mix) {

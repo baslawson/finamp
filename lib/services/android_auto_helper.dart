@@ -18,6 +18,23 @@ class AndroidAutoSearchQuery {
   Map<String, dynamic>? extras;
 
   AndroidAutoSearchQuery(this.rawQuery, this.extras);
+
+  static Set<String> _words(String text) =>
+      text.toLowerCase().split(RegExp(r"[^\p{L}\p{N}]+", unicode: true)).where((word) => word.isNotEmpty).toSet();
+
+  /// Whether [query] asks for the same as this voice request did, as the "Search results" button does: Assistant puts
+  /// its title and artist into one line. Something else that only has the title in it doesn't.
+  bool isAskedBy(String query) {
+    final title = extras?["android.intent.extra.title"] as String?;
+    if (title == null) return false;
+    final asked = _words(query);
+    final known = {
+      for (final key in ["title", "artist", "album"]) ..._words("${extras?["android.intent.extra.$key"] ?? ""}"),
+      ..._words(rawQuery),
+      "by",
+    };
+    return known.containsAll(asked) && (asked.containsAll(_words(title)) || asked.containsAll(_words(rawQuery)));
+  }
 }
 
 class AndroidAutoHelper {
@@ -57,14 +74,13 @@ class AndroidAutoHelper {
 
     // if we are in offline mode and in root parent/collection, display all matching downloaded parents
     if (FinampSettingsHelper.finampSettings.isOffline && itemId.parentType == MediaItemParentType.rootCollection) {
-      List<BaseItemDto> baseItems = [];
-      for (final downloadedParent in await _downloadsService.getAllCollections()) {
-        if (baseItems.length >= offlineModeLimit) break;
-        if (downloadedParent.baseItem != null && downloadedParent.baseItemType == itemId.contentType.itemType) {
-          baseItems.add(downloadedParent.baseItem!);
-        }
-      }
-      return sortItems(baseItems, sortBy, sortOrder);
+      final type = itemId.contentType.itemType;
+      // Naming the type also leaves out playlists without any downloaded song.
+      final downloaded = type == BaseItemDtoType.track
+          ? await _downloadsService.getAllTracks()
+          : await _downloadsService.getAllCollections(includeItemTypes: [?type]);
+      final baseItems = downloaded.map((stub) => stub.baseItem).nonNulls.toList();
+      return sortItems(baseItems, sortBy, sortOrder).take(offlineModeLimit).toList();
     }
 
     // use downloaded parent only in offline mode
@@ -91,7 +107,13 @@ class AndroidAutoHelper {
 
         final List<BaseItemDto> allTracks = [];
         for (var album in artistAlbums) {
-          allTracks.addAll(await _downloadsService.getCollectionTracks(album, playable: true));
+          // On a compilation, only their own.
+          allTracks.addAll(
+            (await _downloadsService.getCollectionTracks(album, playable: true)).where(
+              (track) =>
+                  [...?track.artistItems, ...?track.albumArtists].any((artist) => artist.id == artistBaseItem?.id),
+            ),
+          );
         }
         return allTracks;
       } else {
@@ -262,10 +284,9 @@ class AndroidAutoHelper {
     String? enhancedQuery;
     bool searchForPlaylists = false;
 
-    if (searchQuery.extras?["android.intent.extra.album"] != null &&
-        searchQuery.extras?["android.intent.extra.artist"] != null &&
+    if (searchQuery.extras?["android.intent.extra.artist"] != null &&
         searchQuery.extras?["android.intent.extra.title"] != null) {
-      // if all metadata is provided, search for track
+      // if the title and artist are provided, with or without the album, search for track
       itemType = ContentType.tracks.itemType;
       enhancedQuery = searchQuery.extras?["android.intent.extra.title"] as String?;
     } else if (searchQuery.extras?["android.intent.extra.album"] != null &&
@@ -335,27 +356,13 @@ class AndroidAutoHelper {
       }
 
       final selectedResult = searchResult.firstWhere((element) {
-        if (itemType == ContentType.tracks.itemType && searchQuery.extras?["android.intent.extra.artist"] != null) {
-          return element.albumArtists?.any(
-                (artist) =>
-                    (artist.name?.isNotEmpty ?? false) &&
-                    (searchQuery.extras?["android.intent.extra.artist"]?.toString().toLowerCase().contains(
-                          artist.name?.toLowerCase() ?? "",
-                        ) ??
-                        false),
-              ) ??
-              false;
-        } else if (itemType == ContentType.tracks.itemType &&
-            searchQuery.extras?["android.intent.extra.artist"] != null) {
-          return element.albumArtists?.any(
-                (artist) =>
-                    (artist.name?.isNotEmpty ?? false) &&
-                    (searchQuery.extras?["android.intent.extra.artist"]?.toString().toLowerCase().contains(
-                          artist.name?.toLowerCase() ?? "",
-                        ) ??
-                        false),
-              ) ??
-              false;
+        final wanted = searchQuery.extras?["android.intent.extra.artist"]?.toString().toLowerCase();
+        if (itemType == ContentType.tracks.itemType && wanted != null) {
+          // Its own artist too, as a compilation has others.
+          return [
+            ...?element.artists,
+            ...?element.albumArtists?.map((artist) => artist.name),
+          ].nonNulls.any((artist) => artist.isNotEmpty && wanted.contains(artist.toLowerCase()));
         } else {
           return false;
         }

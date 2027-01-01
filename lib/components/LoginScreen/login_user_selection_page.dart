@@ -61,7 +61,14 @@ class _LoginUserSelectionPageState extends State<LoginUserSelectionPage> {
           _quickConnectLogger.fine("Quick connect authenticated: ${quickConnectState?.authenticated}");
           if (!(quickConnectState?.authenticated ?? false)) continue;
         }
-        await jellyfinApiHelper.authenticateWithQuickConnect(widget.connectionState.quickConnectState!);
+        // Going back waits for it, as with a password.
+        setState(() => widget.connectionState.isAuthenticating = true);
+        try {
+          await jellyfinApiHelper.authenticateWithQuickConnect(widget.connectionState.quickConnectState!);
+        } finally {
+          widget.connectionState.isAuthenticating = false;
+          if (mounted) setState(() {});
+        }
         break;
       } catch (e) {
         // A short loss of the connection: the code still stands.
@@ -129,6 +136,7 @@ class _LoginUserSelectionPageState extends State<LoginUserSelectionPage> {
                 child: SimpleButton(
                   icon: TablerIcons.chevron_left,
                   text: AppLocalizations.of(context)!.backToServerSelection,
+                  disabled: widget.connectionState.isAuthenticating,
                   onPressed: () {
                     Navigator.of(context).pop();
                   },

@@ -7,6 +7,8 @@ import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/screens/alarm_ringing_screen.dart';
 import 'package:finamp/services/ai_dj_service.dart';
+import 'package:finamp/services/ai_service.dart';
+import 'package:finamp/services/alarm_mixes.dart';
 import 'package:finamp/services/downloads_service.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
@@ -165,8 +167,11 @@ class AlarmService {
   static Future<AlarmState> load() => _state("load");
 
   /// Saves one alarm and schedules it. A new one is added as the last.
-  static Future<AlarmState> save(Alarm alarm, {bool wasEnabled = false}) async =>
-      _keepForOlder(await _state("save", {"alarm": jsonEncode(alarm), "wasEnabled": wasEnabled}));
+  static Future<AlarmState> save(Alarm alarm, {bool wasEnabled = false}) async {
+    final state = await _state("save", {"alarm": jsonEncode(alarm), "wasEnabled": wasEnabled});
+    prepareSoon();
+    return _keepForOlder(state);
+  }
 
   static Future<AlarmState> delete(int id) async => _keepForOlder(await _state("delete", id));
 
@@ -226,6 +231,52 @@ class AlarmService {
     );
   }
 
+  static Timer? _preparing;
+
+  /// [prepare]s once the alarm isn't being changed any more.
+  static void prepareSoon([Duration wait = const Duration(seconds: 4)]) {
+    if (!supported) return;
+    _preparing?.cancel();
+    _preparing = Timer(wait, () => unawaited(prepare()));
+  }
+
+  /// Requests the AI turned down, and when: they're not tried again each time the app opens.
+  static final _refused = <String, DateTime>{};
+
+  static String? _requestOf(AlarmMusic music) =>
+      music.source == AlarmSource.aiDj && music.aiPrompt.trim().isNotEmpty ? music.aiPrompt.trim() : null;
+
+  /// Has the AI choose the songs for the alarms that are on, so they start without waiting for it.
+  static Future<void> prepare() async {
+    if (FinampSettingsHelper.finampSettings.isOffline) return;
+    try {
+      final state = await load();
+      await AlarmMixes.retain({for (final alarm in state.alarms) alarm.id});
+      for (final alarm in state.alarms) {
+        final request = _requestOf(await musicOf(alarm));
+        if (request == null || !alarm.enabled && !state.snoozes.containsKey(alarm.id)) continue;
+        // While it rings it does so itself.
+        if (_ringing case final ringing? when !ringing.over && !ringing.awake && ringing.id == alarm.id) {
+          // Or it was heard, and nobody answered the alarm in the app.
+          if (!ringing.playedMix) continue;
+        }
+        if (await AlarmMixes.ready(alarm.id, request) != null || !await AiService.isConfigured()) continue;
+        final refused = _refused[request];
+        if (refused != null && DateTime.now().difference(refused).abs() < const Duration(hours: 1)) continue;
+        try {
+          await AlarmMixes.choose(alarm.id, request);
+          _refused.remove(request);
+        } catch (e) {
+          // It's asked when it rings then, or the next time the app opens.
+          _logger.info("Couldn't choose an alarm's songs ahead: $e");
+          if (!SelfRepair.canPass(e)) _refused[request] = DateTime.now();
+        }
+      }
+    } catch (e) {
+      _logger.warning("Couldn't prepare the alarms", e);
+    }
+  }
+
   /// Whether Android lets the alarm open the app over the lock screen (Android 14 asks the user).
   static Future<bool> canUseFullScreenIntent() async =>
       await _channel.invokeMethod<bool>("canUseFullScreenIntent") ?? true;
@@ -241,9 +292,12 @@ class AlarmService {
   /// The alarm that rang last.
   static _Ringing? _ringing;
 
-  /// How long the server gets before the downloads are played instead. An AI needs a while to think.
-  static Duration _patience(AlarmMusic music) =>
-      music.source == AlarmSource.aiDj ? const Duration(minutes: 1) : const Duration(seconds: 15);
+  /// How long the server gets before the downloads are played instead. An AI needs a while to think, unless it did so
+  /// ahead.
+  static Duration _patience(AlarmMusic music, _Ringing ringing) =>
+      music.source == AlarmSource.aiDj && ringing.mix == null
+      ? const Duration(minutes: 1)
+      : const Duration(seconds: 15);
 
   static bool _sounds(PlaybackState state) => state.playing && state.processingState == AudioProcessingState.ready;
 
@@ -279,22 +333,28 @@ class AlarmService {
     ringing.id = alarm?.id ?? 1;
     final player = GetIt.instance<MusicPlayerBackgroundTask>();
     final music = await musicOf(alarm);
+    final request = _requestOf(music);
+    if (request != null) ringing.mix = await AlarmMixes.ready(ringing.id, request);
     if (ringing.over) return;
     _changes.add(null);
     await player.setAlarmVolume(music.fadeMinutes > 0 && !ringing.awake ? fadeCurve(0) : 1.0);
     // Only now, or what played before would be loud for a moment.
     await _channel
-        .invokeMethod<void>("waking", {"at": at, "slow": music.source == AlarmSource.aiDj})
+        .invokeMethod<void>("waking", {"at": at, "slow": music.source == AlarmSource.aiDj && ringing.mix == null})
         .onError((e, trace) => _logger.warning("Couldn't set the volume", e, trace));
     if (ringing.over) return;
     // Whatever happens below: music that was found can still not play.
-    ringing.silent = Timer(_patience(music) + const Duration(seconds: 15), () => unawaited(_playSound(ringing)));
+    ringing.silent = Timer(
+      _patience(music, ringing) + const Duration(seconds: 15),
+      () => unawaited(_playSound(ringing)),
+    );
     final started = await _startAnything(music, ringing);
     if (ringing.over) return;
     if (started) {
       // It was heard: if it pauses now, that's the listener or a call.
       ringing.silent?.cancel();
       await _channel.invokeMethod("heard", {"at": at});
+      if (ringing.playedMix) unawaited(_heardMix(ringing));
     } else {
       await _playSound(ringing);
     }
@@ -309,13 +369,26 @@ class AlarmService {
       if (ringing.over) return;
       await GetIt.instance<MusicPlayerBackgroundTask>().playbackState.firstWhere(_sounds);
     }().timeout(limit);
+    final ahead = ringing.mix;
     var unreachable = FinampSettingsHelper.finampSettings.isOffline;
     if (!unreachable) {
       try {
-        await heard(_startMusic, _patience(music));
+        await heard(_startMusic, _patience(music, ringing));
         return true;
       } catch (e) {
         _logger.warning("Couldn't start the alarm music", e);
+        unreachable = SelfRepair.canPass(e);
+      }
+    }
+    // The songs chosen ahead can't be played any more.
+    if (ahead != null && !unreachable && !ringing.over && !ringing.awake) {
+      await AlarmMixes.used(ringing.id, ahead);
+      ringing.mix = null;
+      try {
+        await heard(_startMusic, _patience(music, ringing));
+        return true;
+      } catch (e) {
+        _logger.warning("Couldn't start other alarm music", e);
         unreachable = SelfRepair.canPass(e);
       }
     }
@@ -435,11 +508,20 @@ class AlarmService {
       case AlarmSource.playlist when music.playlistId != null:
         final playlist = await api.getItemById(BaseItemId(music.playlistId!));
         await play(await api.getItems(parentItem: playlist), shuffle: false);
-      case AlarmSource.aiDj when music.aiPrompt.trim().isNotEmpty:
+      case AlarmSource.aiDj when _requestOf(music) != null:
         var started = false;
-        await AiDjService.playMix(music.aiPrompt, trackCount: 20, wanted: () => started = _wanted(ringing, attempt));
+        final scope = AlarmMixes.scope;
+        // Not for an account or library that isn't the current one any more either.
+        bool wanted() => _wanted(ringing, attempt) && AlarmMixes.scope == scope;
+        final mix = ringing.mix ?? await AlarmMixes.choose(ringing.id, _requestOf(music)!);
+        if (!wanted()) return;
+        ringing.mix = mix;
+        await AiDjService.startMix(mix, trackCount: AlarmMixes.length, wanted: () => started = wanted());
         // Otherwise a mix that plays is one the listener asked for.
-        if (started) await _pauseIfOver(ringing);
+        if (started) {
+          ringing.playedMix = true;
+          await _pauseIfOver(ringing);
+        }
       case AlarmSource.playlist || AlarmSource.aiDj:
         throw Exception("The alarm has no playlist or Ai DJ request set");
     }
@@ -461,12 +543,41 @@ class AlarmService {
   /// [ringing] is heard or dealt with. Another one may ring by now, which goes on.
   static Future<void> _finish(_Ringing? ringing, {bool awake = false}) async {
     ringing?.end();
+    if (ringing != null) unawaited(_finishMix(ringing));
     // The volume is the other one's by now.
     if (!identical(ringing, _ringing)) return;
     _fadeTimer?.cancel();
     // Android puts the phone's volume back first, unless the music goes on.
     await _channel.invokeMethod("finish", {"at": ringing?.at, "awake": awake});
     if (identical(ringing, _ringing)) await GetIt.instance<MusicPlayerBackgroundTask>().setAlarmVolume(1.0);
+  }
+
+  /// Its mix isn't for the next time, also when the alarm is never answered in the app: music can be paused from a
+  /// headset, too.
+  static Future<void> _heardMix(_Ringing ringing) async {
+    final mix = ringing.mix;
+    if (mix == null || ringing.at == null) return;
+    // "I'm up" was quicker than the music.
+    if (ringing.awake) return _finishMix(ringing);
+    await AlarmMixes.mark(ringing.id, mix, played: true);
+    prepareSoon(const Duration(minutes: 10));
+  }
+
+  /// Another mix for the next time, once this one was heard. Trying out an alarm or snoozing it leaves the mix.
+  static Future<void> _finishMix(_Ringing ringing) async {
+    final mix = ringing.mix;
+    if (mix == null || ringing.at == null || !ringing.playedMix) return;
+    ringing.mix = null;
+    try {
+      if ((await load()).snoozes.containsKey(ringing.id)) {
+        await AlarmMixes.mark(ringing.id, mix, played: false);
+        return;
+      }
+      await AlarmMixes.used(ringing.id, mix);
+      prepareSoon();
+    } catch (e) {
+      _logger.warning("Couldn't prepare the next alarm", e);
+    }
   }
 
   /// "I'm up": keeps the music playing at full volume.
@@ -537,6 +648,12 @@ class _Ringing {
 
   /// The user is up: the music may still start, but no alarm sound.
   bool awake = false;
+
+  /// The songs the AI chose for it, once they're known.
+  AiDjMix? mix;
+
+  /// Whether those were started.
+  bool playedMix = false;
 
   /// Which way to start music is being tried. An earlier one that's answered late doesn't count.
   int attempt = 0;

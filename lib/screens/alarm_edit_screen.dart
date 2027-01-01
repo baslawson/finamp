@@ -5,6 +5,7 @@ import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/screens/alarm_screen.dart';
+import 'package:finamp/services/alarm_mixes.dart';
 import 'package:finamp/services/alarm_service.dart';
 import 'package:finamp/services/downloads_service.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
@@ -35,11 +36,15 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> with WidgetsBindingOb
   final _prompt = TextEditingController();
   Timer? _typing;
 
+  /// Whether the AI has chosen the songs already.
+  bool _mixReady = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _changes = AlarmService.changes.listen((_) => unawaited(_load()));
+    AlarmMixes.changed.addListener(_checkMix);
     unawaited(_load());
   }
 
@@ -47,6 +52,7 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> with WidgetsBindingOb
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_changes.cancel());
+    AlarmMixes.changed.removeListener(_checkMix);
     if (_typing?.isActive ?? false) unawaited(_savePrompt());
     _typing?.cancel();
     _prompt.dispose();
@@ -71,6 +77,14 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> with WidgetsBindingOb
       _alarm = alarm;
       _music = music;
     });
+    await _checkMix();
+  }
+
+  Future<void> _checkMix() async {
+    final music = _music;
+    final ready =
+        music?.source == AlarmSource.aiDj && await AlarmMixes.ready(widget.id, music!.aiPrompt.trim()) != null;
+    if (mounted) setState(() => _mixReady = ready);
   }
 
   Future<void> _change(Alarm Function(Alarm alarm) change, {bool tell = false}) async {
@@ -91,6 +105,7 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> with WidgetsBindingOb
   Future<void> _saveMusic(AlarmMusic music) async {
     setState(() => _music = music);
     await _change((alarm) => alarm.copyWith(music: music));
+    await _checkMix();
   }
 
   // Also called while the page closes, so it sets no state.
@@ -103,6 +118,7 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> with WidgetsBindingOb
       fadeMinutes: _music!.fadeMinutes,
     );
     await AlarmService.change(widget.id, (alarm) => alarm.copyWith(music: music));
+    await _checkMix();
   }
 
   Future<void> _delete() async {
@@ -307,7 +323,7 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> with WidgetsBindingOb
               ],
             ),
           ),
-          if (music.source == AlarmSource.aiDj)
+          if (music.source == AlarmSource.aiDj) ...[
             TextField(
               controller: _prompt,
               decoration: InputDecoration(
@@ -320,6 +336,15 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> with WidgetsBindingOb
                 _typing = Timer(const Duration(milliseconds: 500), () => unawaited(_savePrompt()));
               },
             ),
+            if (_mixReady || AlarmMixes.isChoosing(widget.id))
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  _mixReady ? context.l10n.alarmSongsReady : context.l10n.alarmChoosingSongs,
+                  style: textTheme.bodySmall,
+                ),
+              ),
+          ],
           const SizedBox(height: 16),
           Text(context.l10n.alarmFadeIn(music.fadeMinutes), style: textTheme.titleMedium),
           Slider(

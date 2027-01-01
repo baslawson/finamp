@@ -4502,6 +4502,8 @@
     "alarmSourceAiDj": "An Ai DJ mix",
     "alarmPickPlaylist": "Pick a playlist",
     "alarmAiDjHint": "e.g. a gentle, sunny morning",
+    "alarmSongsReady": "The songs for the next time are chosen.",
+    "alarmChoosingSongs": "The AI is choosing the songs. Keep Finamp+ open for a moment.",
     "alarmFadeIn": "{minutes, plural, =0{No fade-in} =1{Fade in over 1 minute} other{Fade in over {minutes} minutes}}",
     "@alarmFadeIn": {"placeholders": {"minutes": {"type": "int"}}},
     "alarmTest": "Try it now",

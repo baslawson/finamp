@@ -88,6 +88,40 @@ void main() {
     expect(await File('${saved.parent.path}/manifest.json').readAsString(), isNot(contains('test-token')));
   });
 
+  test('a saved mix can be played when the server is out of reach', () async {
+    final job = await service.status(song);
+    await service.download(song, job, 25, keepOffline: true);
+    var answer = http.Response(jsonEncode({'state': 'missing'}), 200);
+    final later = KaraokeService(
+      directory: () async => directory,
+      settings: () async => (url: server, token: 'test-token'),
+      client: MockClient((request) async => answer.statusCode == 0 ? throw http.ClientException('gone') : answer),
+    );
+    // It can still be made there then.
+    var status = await later.statusOrSaved(song);
+    expect((status.job.ready, status.local), (false, false));
+    final other = 'f' * 32;
+    status = await later.statusOrSaved(other);
+    expect((status.job.ready, status.local), (false, false));
+    answer = http.Response('', 503);
+    status = await later.statusOrSaved(song);
+    expect((status.job.ready, status.local), (true, true));
+    await expectLater(later.statusOrSaved(other), throwsA(anything));
+    answer = http.Response(jsonEncode(ready()), 200);
+    status = await later.statusOrSaved(song);
+    expect((status.job.ready, status.local), (true, false));
+  });
+
+  test('saved lyrics to sing along to are kept rather than plain ones', () {
+    LyricDto lyrics(int? start) => LyricDto(lyrics: [LyricLine(text: 'a', start: start)]);
+    final plain = lyrics(null), synced = lyrics(1), other = lyrics(2);
+    expect(KaraokeService.toSing(plain, synced), synced);
+    expect(KaraokeService.toSing(synced, other), synced);
+    expect(KaraokeService.toSing(plain, null), plain);
+    expect(KaraokeService.toSing(plain, lyrics(null)), plain);
+    expect(KaraokeService.toSing(null, synced), synced);
+  });
+
   test('offline playback rejects a guide mix that has not been downloaded', () async {
     final job = KaraokeJob.fromJson(ready());
     await expectLater(service.download(song, job, 50, offline: true), throwsA(isA<AnalyzerException>()));

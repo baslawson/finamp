@@ -13,6 +13,7 @@ import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/mood_notes.dart';
+import 'package:finamp/services/played_recently.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/radio_tuning.dart';
 import 'package:get_it/get_it.dart';
@@ -32,6 +33,46 @@ class GenreGroup {
   factory GenreGroup.fromJson(Map<String, dynamic> json) => GenreGroup(
     name: json["name"] as String,
     genreIds: (json["ids"] as List<dynamic>).map((id) => BaseItemId(id as String)).toList(),
+  );
+}
+
+/// A mix the AI chose, which can be kept to play later.
+class AiDjMix {
+  const AiDjMix({
+    required this.request,
+    required this.name,
+    required this.artistsRequested,
+    required this.shape,
+    required this.trackIds,
+    this.tracks,
+  });
+
+  /// What the listener asked for.
+  final String request;
+  final String name;
+
+  /// Whether they asked for particular artists, who may then repeat.
+  final bool artistsRequested;
+  final EnergyShape shape;
+  final List<BaseItemId> trackIds;
+
+  /// The songs as the AI got them, unless the mix was kept.
+  final List<BaseItemDto>? tracks;
+
+  Map<String, dynamic> toJson() => {
+    "request": request,
+    "name": name,
+    "artistsRequested": artistsRequested,
+    "shape": shape.name,
+    "tracks": [for (final id in trackIds) id.raw],
+  };
+
+  factory AiDjMix.fromJson(Map<String, dynamic> json) => AiDjMix(
+    request: json["request"] as String,
+    name: json["name"] as String,
+    artistsRequested: json["artistsRequested"] as bool,
+    shape: EnergyShape.values.asNameMap()[json["shape"]] ?? EnergyShape.free,
+    trackIds: [for (final id in json["tracks"] as List<dynamic>) BaseItemId(id as String)],
   );
 }
 
@@ -56,14 +97,26 @@ class AiDjService {
     required int trackCount,
     bool? harmonic,
     bool Function()? wanted,
-  }) async {
-    harmonic ??= await HarmonicMixing.menuEnabled(HarmonicMixingMenu.aiDj) && await AnalyzerService.isConfigured();
+  }) async => startMix(
+    await chooseMix(request, trackCount: trackCount),
+    harmonic: harmonic,
+    wanted: wanted,
+  );
+
+  /// Has the AI choose about [trackCount] songs for [request], without playing them.
+  static Future<AiDjMix> chooseMix(String request, {required int trackCount}) async {
     final library = GetIt.instance<FinampUserHelper>().currentUser!.currentView!;
     final catalog = await _loadCatalog(library);
     if (catalog.isEmpty) throw AiException("Your library has no tracks to choose from");
 
     final cleanGenres = await _cleanGenreNames(library);
     final moodNotes = await MoodNotes.load();
+    // These are left out of the mix later ("Don't repeat songs"), which would make it shorter than asked for.
+    await PlayedRecently.ensureLoaded();
+    final fresh = {
+      for (final track in PlayedRecently.filter(catalog, fallBack: false, through: catalog).tracks) track.id,
+    };
+    final anyHeard = fresh.length < catalog.length;
     // Grouped by artist so each artist name is sent once, which keeps the prompt (and its cost and latency) down.
     final byArtist = groupBy(catalog.indexed, ((int, BaseItemDto) entry) {
       final track = entry.$2;
@@ -78,6 +131,7 @@ class AiDjService {
             track.name ?? "",
             track.productionYear ?? "",
             (track.genres ?? []).map((genre) => cleanGenres[genre] ?? genre).toSet().join("/"),
+            if (!fresh.contains(track.id)) "heard",
           ].join("|"),
       ],
     ];
@@ -95,7 +149,7 @@ Also choose the energy shape that suits the request: "build" (calm to intense, l
 Also give the mix a short, catchy name (at most 5 words).
 
 Return only track numbers from the list.
-${MoodNotes.promptSection(moodNotes, catalog)}
+${anyHeard ? '\nTracks marked "heard" at the end of their line were played lately. Leave them out, unless too few others fit the request.\n' : ""}${MoodNotes.promptSection(moodNotes, catalog)}
 Library, grouped under "# artist" headings (number|title|year|genres):
 ${lines.join("\n")}''';
 
@@ -156,10 +210,28 @@ ${lines.join("\n")}''';
     );
     if (picked.isEmpty) throw AiException("The AI didn't find any fitting tracks, try describing it differently");
 
-    final mixName = (name == null || name.isEmpty) ? request : name;
-    final detailed = await _withFullDetails(picked);
-    final shape =
-        EnergyShape.values.firstWhereOrNull((shape) => shape.name == result["energyShape"]) ?? EnergyShape.free;
+    return AiDjMix(
+      request: request,
+      name: (name == null || name.isEmpty) ? request : name,
+      artistsRequested: artistsRequested,
+      shape: EnergyShape.values.firstWhereOrNull((shape) => shape.name == result["energyShape"]) ?? EnergyShape.free,
+      trackIds: [for (final track in picked) track.id],
+      tracks: picked,
+    );
+  }
+
+  /// Plays [mix], at most [trackCount] songs of it. Returns its name. See [playMix].
+  static Future<String> startMix(AiDjMix mix, {int? trackCount, bool? harmonic, bool Function()? wanted}) async {
+    harmonic ??= await HarmonicMixing.menuEnabled(HarmonicMixingMenu.aiDj) && await AnalyzerService.isConfigured();
+    final AiDjMix(:request, :artistsRequested, :shape, name: mixName) = mix;
+    final detailed = switch (mix.tracks) {
+      final tracks? when trackCount != null && tracks.length > trackCount => await _withFullDetails(
+        PlayedRecently.filter(tracks).tracks.take(trackCount).toList(),
+      ),
+      final tracks? => await _withFullDetails(tracks),
+      // Kept for a while: songs can be gone, heard or said not to fit since.
+      null => await _keptTracks(mix, trackCount),
+    };
     final analysis = shape == EnergyShape.free
         ? const <String, TrackAnalysis>{}
         : await AnalyzerService.cachedAnalysis([for (final track in detailed) track.id.raw]);
@@ -218,8 +290,26 @@ ${lines.join("\n")}''';
       randomizeGenerated: false,
       harmonicOrder: harmonic,
       keepsShape: shaped != null,
+      stillWanted: wanted,
     );
     return mixName;
+  }
+
+  static Future<List<BaseItemDto>> _keptTracks(AiDjMix mix, int? trackCount) async {
+    final found = await GetIt.instance<JellyfinApiHelper>().getItems(itemIds: mix.trackIds);
+    final byId = {for (final track in found ?? <BaseItemDto>[]) track.id: track};
+    final notFitting = {
+      for (final note in await MoodNotes.load())
+        if (MoodNotes.sameRequest(note.request, mix.request)) note.trackId,
+    };
+    await ListeningPreferences.ensureLoaded();
+    await PlayedRecently.ensureLoaded();
+    final tracks = [
+      for (final id in mix.trackIds)
+        if (byId[id] case final track? when !notFitting.contains(id.raw) && ListeningPreferences.permits(track)) track,
+    ];
+    if (tracks.isEmpty) throw AiException("None of the mix's songs can be played any more");
+    return PlayedRecently.filter(tracks).tracks.take(trackCount ?? tracks.length).toList();
   }
 
   /// Groups the library's genre tags into clean genres (merging duplicates, typos, languages

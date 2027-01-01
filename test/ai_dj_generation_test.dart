@@ -12,6 +12,7 @@ import 'package:finamp/services/ai_service.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/network_status.dart';
+import 'package:finamp/services/played_recently.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
@@ -185,6 +186,47 @@ void main() {
       expect(queue.randomizeGenerated, isFalse);
     });
   }
+  test('the AI is told which songs were heard lately, so the mix gets its length', () async {
+    PlayedRecently.reset();
+    addTearDown(PlayedRecently.reset);
+    final prompts = <String>[];
+    Future<void> mix() => http.runWithClient(
+      () => AiDjService.chooseMix('Rock', trackCount: 3),
+      () => MockClient((request) async {
+        if (request.method == 'GET') return http.Response('{"models":[],"data":[]}', 200);
+        prompts.add(request.body);
+        final result = jsonEncode({
+          'name': 'Rock',
+          'artistsRequested': false,
+          'energyShape': 'free',
+          'tracks': [0],
+        });
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {'text': result},
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+    await PlayedRecently.record(_catalog[1], played: const Duration(minutes: 3), total: const Duration(minutes: 4));
+    await mix();
+    expect(prompts.single, isNot(contains('heard')), reason: "songs may repeat unless that's turned off");
+    await PlayedRecently.setOn(true);
+    await mix();
+    expect(prompts.last, contains('1|Song 1||Rock|heard'));
+    expect(prompts.last, isNot(contains('0|Song 0||Rock|heard')));
+    expect(prompts.last, contains('were played lately'));
+  });
+
   test("a mix that isn't wanted any more once it's ready doesn't play", () async {
     for (final wanted in [false, true]) {
       await http.runWithClient(

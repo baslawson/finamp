@@ -1,6 +1,7 @@
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/components/headphone_tone_controls.dart';
 import 'package:finamp/extensions/localizations.dart';
+import 'package:finamp/services/device_sound_profiles.dart';
 import 'package:finamp/services/genre_eq_service.dart';
 import 'package:finamp/services/headphone_eq_service.dart';
 import 'package:finamp/services/music_player_background_task.dart';
@@ -29,20 +30,36 @@ class _HeadphoneEqScreenState extends ConsumerState<HeadphoneEqScreen> {
   String _query = "";
   HeadphoneCorrection? _active;
   String? _applying;
+  String? _device = DeviceSoundProfiles.active;
 
   @override
   void initState() {
     super.initState();
-    HeadphoneEqService.loadSaved().then((saved) {
-      if (mounted) setState(() => _active = saved);
-    });
+    _load();
+    DeviceSoundProfiles.changed.addListener(_onProfile);
+  }
+
+  void _load() => HeadphoneEqService.loadSaved().then((saved) {
+    if (mounted) setState(() => _active = saved);
+  });
+
+  /// Another device's sound.
+  void _onProfile() {
+    if (DeviceSoundProfiles.active == _device) return;
+    _device = DeviceSoundProfiles.active;
+    _load();
   }
 
   Future<void> _select(HeadphoneProfile profile) async {
     setState(() => _applying = profile.path);
     try {
-      final correction = await HeadphoneEqService.select(profile, _equalizer!);
-      if (mounted) setState(() => _active = correction);
+      final device = DeviceSoundProfiles.active;
+      final correction = await HeadphoneEqService.select(
+        profile,
+        _equalizer!,
+        wanted: () => DeviceSoundProfiles.active == device,
+      );
+      if (mounted && correction != null) setState(() => _active = correction);
     } catch (e) {
       GlobalSnackbar.actionFailed(e);
     } finally {
@@ -52,6 +69,7 @@ class _HeadphoneEqScreenState extends ConsumerState<HeadphoneEqScreen> {
 
   @override
   void dispose() {
+    DeviceSoundProfiles.changed.removeListener(_onProfile);
     _searchController.dispose();
     super.dispose();
   }

@@ -617,6 +617,68 @@ void main() {
       await expectPlays({'q': 1, 'r': 1}, isEmpty);
     });
 
+    test('a single song played again after its end counts again', () async {
+      await load(['aa'], at: const Duration(minutes: 3, seconds: 20));
+      await wait(900);
+      native.device!.end();
+      await wait(200);
+      expect(player.playbackState.value.playing, isFalse, reason: 'its end');
+      final entries = history.history.length;
+      unawaited(player.play());
+      await wait(300);
+      await expectPlays({'aa': 2}, isEmpty);
+      expect(history.history, hasLength(entries + 1));
+      await player.pause();
+      unawaited(player.play());
+      await wait(300);
+      await expectPlays({'aa': 2}, isEmpty);
+    });
+
+    test('and also when the queue was reloaded in between', () async {
+      await load(['ee'], at: const Duration(minutes: 3, seconds: 20));
+      await wait(900);
+      native.device!.end();
+      await wait(200);
+      queue.reloading = true;
+      await load(['ee'], play: false);
+      unawaited(player.play());
+      await wait(300);
+      queue.reloading = false;
+      await expectPlays({'ee': 2}, isEmpty);
+    });
+
+    test('offline, a song that ended the queue is logged once for every time it was heard', () async {
+      FinampSetters.setIsOffline(true);
+      addTearDown(() => FinampSetters.setIsOffline(false));
+      int logged(String title) => listens.logged.where((other) => other == title).length;
+      Future<void> toItsEnd() async {
+        await wait(900);
+        native.device!.end();
+        await wait(200);
+      }
+
+      listens.logged.clear();
+      await load(['dd'], at: const Duration(minutes: 3, seconds: 20));
+      await toItsEnd();
+      expect(logged('dd'), 1);
+      unawaited(player.play());
+      await toItsEnd();
+      expect(logged('dd'), 2);
+
+      // With Radio on, the player stays near the end. Once there are more songs, it plays on into them.
+      FinampSetters.setRadioEnabled(true);
+      addTearDown(() => FinampSetters.setRadioEnabled(false));
+      await load(['cc', 'bb'], at: const Duration(minutes: 3, seconds: 20));
+      await toItsEnd();
+      expect(logged('cc'), 1);
+      expect(player.playbackPosition, greaterThan(const Duration(minutes: 3, seconds: 50)));
+      unawaited(player.play());
+      await wait(50);
+      native.device!.next();
+      await wait(200);
+      expect((current, logged('cc')), ('bb', 1));
+    });
+
     test('a start still on its way is kept at once, but not sent as well', () async {
       final answer = jellyfin.holdStart = Completer();
       await load(['s', 't']);

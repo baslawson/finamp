@@ -41,7 +41,8 @@ class _LoginFlowState extends State<LoginFlow> {
       // handle going back inside the nested Navigator while not on the first page
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
-        if (didPop) return;
+        // A login that's running would go through with its page gone, and nothing would show it.
+        if (didPop || connectionState.isAuthenticating) return;
 
         if (context.mounted) {
           if (!loginNavigatorKey.currentState!.canPop()) {

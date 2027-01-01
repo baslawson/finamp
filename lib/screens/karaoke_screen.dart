@@ -107,6 +107,10 @@ class _KaraokeScreenState extends ConsumerState<KaraokeScreen> with SingleTicker
   MusicPlayerBackgroundTask get _player => GetIt.instance<MusicPlayerBackgroundTask>();
   bool get _offline => FinampSettingsHelper.finampSettings.isOffline;
 
+  /// Whether only what's on this phone can be played.
+  bool get _local => _offline || _savedOnly;
+  bool _savedOnly = false;
+
   @override
   void initState() {
     super.initState();
@@ -130,7 +134,7 @@ class _KaraokeScreenState extends ConsumerState<KaraokeScreen> with SingleTicker
               .then<void>((looped) {
                 if (!mounted || generation != _generation || !looped || !_reduceGuide || _guide == 0) return;
                 final levels = KaraokeService.guideLevels
-                    .where((level) => level < _guide && (!_offline || _available.contains(level)))
+                    .where((level) => level < _guide && (!_local || _available.contains(level)))
                     .toList();
                 if (levels.isEmpty) return;
                 setState(() => _guide = levels.last);
@@ -217,20 +221,21 @@ class _KaraokeScreenState extends ConsumerState<KaraokeScreen> with SingleTicker
     setState(() => _checking = true);
     final song = _song!, generation = _generation, part = _part;
     try {
-      final job = prepare
-          ? await _service.prepare(song, part: part)
-          : await _service.status(song, offline: _offline, part: part);
+      final (:job, :local) = prepare
+          ? (job: await _service.prepare(song, part: part), local: false)
+          : await _service.statusOrSaved(song, offline: _offline, part: part);
       final lyrics = await _service.savedLyrics(song);
       final available = job.ready ? await _service.availableGuides(song, job) : <int>[];
       final saved = job.ready && await _service.localMix(song, job, _guide, onlyOffline: true) != null;
       if (!mounted || generation != _generation) return;
       setState(() {
         _job = job;
+        _savedOnly = local;
         _error = null;
         _savedLyrics = lyrics;
         _available = available;
         _saved = saved;
-        if (_offline && !available.contains(_guide) && available.isNotEmpty) _guide = available.first;
+        if (_local && !available.contains(_guide) && available.isNotEmpty) _guide = available.first;
       });
     } catch (error) {
       if (mounted && generation == _generation) setState(() => _error = error.toString());
@@ -249,14 +254,14 @@ class _KaraokeScreenState extends ConsumerState<KaraokeScreen> with SingleTicker
       _error = null;
     });
     try {
-      final file = await _service.download(song, job, guide, keepOffline: saveOnly, offline: _offline);
+      final file = await _service.download(song, job, guide, keepOffline: saveOnly, offline: _local);
       if (!mounted || generation != _generation || _leaving) return;
-      final lyrics = ref.read(currentTrackMetadataProvider).valueOrNull?.lyrics;
+      final lyrics = KaraokeService.toSing(ref.read(currentTrackMetadataProvider).valueOrNull?.lyrics, _savedLyrics);
       if (lyrics != null) await _service.saveLyrics(song, lyrics);
       if (!mounted || generation != _generation || _leaving) return;
       if (saveOnly) {
         final item = GetIt.instance<QueueService>().getCurrentTrack()?.baseItem;
-        if (item != null) await _service.saveOfflineDetails(item, lyrics ?? _savedLyrics);
+        if (item != null) await _service.saveOfflineDetails(item, lyrics);
       }
       if (!saveOnly) {
         await _player.setKaraokeMix(queueId: queueId, file: file, measurement: job.measurement(guide));
@@ -511,7 +516,7 @@ class _KaraokeScreenState extends ConsumerState<KaraokeScreen> with SingleTicker
                     Text('$_guide%', style: const TextStyle(color: Colors.white70)),
                   ],
                 ),
-                if (_offline)
+                if (_local)
                   Text(
                     _drums
                         ? context.l10n.karaokeOfflineDrumMixes(_available.join(', '))
@@ -519,14 +524,14 @@ class _KaraokeScreenState extends ConsumerState<KaraokeScreen> with SingleTicker
                     style: const TextStyle(color: Colors.white70),
                   ),
                 TextButton.icon(
-                  onPressed: _busy || _saved || (_offline && !_available.contains(_guide))
+                  onPressed: _busy || _saved || (_local && !_available.contains(_guide))
                       ? null
                       : () => _useMix(saveOnly: true),
                   icon: Icon(_saved ? TablerIcons.check : TablerIcons.download),
                   label: Text(_saved ? context.l10n.karaokeSaved : context.l10n.karaokeSaveOffline),
                 ),
                 TextButton.icon(
-                  onPressed: _busy || _song == null || _job?.ready != true || (_offline && !_available.contains(_guide))
+                  onPressed: _busy || _song == null || _job?.ready != true || (_local && !_available.contains(_guide))
                       ? null
                       : _exportFile,
                   icon: const Icon(Icons.audio_file),
@@ -544,7 +549,7 @@ class _KaraokeScreenState extends ConsumerState<KaraokeScreen> with SingleTicker
   Widget build(BuildContext context) {
     ref.listen(currentTrackProvider, (_, _) => _loadCurrent());
     final metadata = ref.watch(currentTrackMetadataProvider).valueOrNull;
-    final lines = (metadata?.lyrics ?? _savedLyrics)?.lyrics ?? const <LyricLine>[];
+    final lines = KaraokeService.toSing(metadata?.lyrics, _savedLyrics)?.lyrics ?? const <LyricLine>[];
     final synced = lines.isNotEmpty && lines.first.start != null;
     final theme = Theme.of(context);
     // The theme colour brightened, so it stands out on the black background.
@@ -649,7 +654,7 @@ class _KaraokeScreenState extends ConsumerState<KaraokeScreen> with SingleTicker
                     children: [
                       IconButton.filled(
                         iconSize: 36,
-                        onPressed: _busy || _job?.ready != true || (_offline && !_available.contains(_guide))
+                        onPressed: _busy || _job?.ready != true || (_local && !_available.contains(_guide))
                             ? null
                             : () async {
                                 if (_playingChosenPart) {

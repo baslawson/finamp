@@ -187,13 +187,20 @@ class HeadphoneEqService {
   }
 
   /// Downloads [profile]'s correction, applies it to [equalizer] and remembers it.
-  static Future<HeadphoneCorrection> select(HeadphoneProfile profile, AndroidEqualizer equalizer) async {
+  ///
+  /// Null, with nothing changed, if it's no longer [wanted] once downloaded.
+  static Future<HeadphoneCorrection?> select(
+    HeadphoneProfile profile,
+    AndroidEqualizer equalizer, {
+    bool Function()? wanted,
+  }) async {
     final folderName = profile.path.split("/").last;
     final segments = [...profile.path.split("/"), "$folderName GraphicEQ.txt"].map(Uri.encodeComponent);
     final url = Uri.parse("$_results/${segments.join("/")}");
     final response = await http.get(url).timeout(const Duration(seconds: 15));
     if (response.statusCode != 200) throw Exception("Couldn't download the profile (${response.statusCode})");
     final correction = (name: profile.name, path: profile.path, curve: parseGraphicEq(utf8.decode(response.bodyBytes)));
+    if (wanted != null && !wanted()) return null;
     final prefs = SharedPreferencesAsync();
     await prefs.setString(
       _prefsKey,

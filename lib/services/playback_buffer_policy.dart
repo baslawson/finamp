@@ -10,6 +10,11 @@ class PlaybackBufferPolicy {
   static int nextBudget(int totalBytes) => (totalBytes ~/ 4).clamp(128 * 1024, 12 * 1024 * 1024);
   static int mainBudget(int totalBytes) => max(128 * 1024, totalBytes - nextBudget(totalBytes) - voiceBudgetBytes);
 
+  /// How much of a song has to be there before it starts, also after a skip or a jump. At 5 seconds, starting one took
+  /// 4 to 5 seconds on a mobile connection. Running dry waits for more.
+  static const beforeStart = Duration(seconds: 2);
+  static const afterRunningDry = Duration(seconds: 10);
+
   static AudioLoadConfiguration incoming({int totalBytes = defaultBudgetBytes}) => AudioLoadConfiguration(
     androidLoadControl: AndroidLoadControl(
       minBufferDuration: const Duration(seconds: 4),

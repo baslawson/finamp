@@ -142,6 +142,7 @@ class _Queue extends Fake implements QueueService {
     bool randomizeGenerated = true,
     bool harmonicOrder = false,
     bool keepsShape = false,
+    bool Function()? stillWanted,
   }) async {
     this.startingIndex = startingIndex;
     items = ArtistSpacing.prepareStart(items, source, startingIndex: startingIndex).items;
@@ -156,7 +157,7 @@ class _Queue extends Fake implements QueueService {
   }
 
   @override
-  Future<void> replaceUpcoming(PlayableSlice slice, {bool pinFirst = false}) async {
+  Future<void> replaceUpcoming(PlayableSlice slice, {bool pinFirst = false, List<FinampQueueItem>? leaving}) async {
     pinnedReplacement = pinFirst;
     final resolved = await slice.resolve(preShuffle: true);
     final items = ArtistSpacing.generated(
@@ -328,6 +329,12 @@ class _BothPartsKaraokeService extends Fake implements KaraokeService {
   @override
   Future<KaraokeJob> status(String id, {bool offline = false, KaraokePart part = KaraokePart.vocals}) async =>
       _ready(part);
+  @override
+  Future<({KaraokeJob job, bool local})> statusOrSaved(
+    String id, {
+    bool offline = false,
+    KaraokePart part = KaraokePart.vocals,
+  }) async => (job: _ready(part), local: offline);
   @override
   Future<LyricDto?> savedLyrics(String id) async => null;
   @override

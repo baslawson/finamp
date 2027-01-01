@@ -81,6 +81,9 @@ class PlaybackHistoryService {
 
   FinampQueueItem? _lastReportedTrackStopped; // used to prevent reporting a track as stopped multiple times
 
+  /// The song that played to its end with nothing after it. Playing it again is a new listen.
+  String? _ended;
+
   final _historyStream = BehaviorSubject<List<FinampHistoryItem>>.seeded(List.empty(growable: true));
 
   Timer? _periodicUpdateTimer;
@@ -177,8 +180,20 @@ class PlaybackHistoryService {
         }
         // The previous track's, before the next one starts counting.
         final heard = _heardInAll;
-        if (currentItem.id != prevItem?.id) {
-          final reloaded = _queueService.isReloadOf(prevItem?.id, currentItem.id);
+        if (currentState.processingState == AudioProcessingState.completed) _ended = currentItem.id;
+        if (_ended == currentItem.id &&
+            currentItem.id == prevItem?.id &&
+            currentState.playing &&
+            currentState.processingState == AudioProcessingState.ready &&
+            currentState.position <= const Duration(seconds: 10)) {
+          updateCurrentTrack(currentItem, forceNewTrack: true);
+          // Its end was reported when it got there.
+          onTrackChanged(currentItem, currentState, null, null, heard: heard);
+        } else if (currentItem.id != prevItem?.id) {
+          // After its end a song goes on only where the queue waits for more, not from its start.
+          final again =
+              _ended != null && _ended == prevItem?.id && currentState.position <= const Duration(seconds: 10);
+          final reloaded = !again && _queueService.isReloadOf(prevItem?.id, currentItem.id);
           updateCurrentTrack(
             currentItem,
             // add to playback history if playback was stopped before
@@ -589,6 +604,9 @@ class PlaybackHistoryService {
 
     // The last chance to keep the previous listen.
     if (!sameListen) _scheduleMissed();
+    _ended = null;
+    // This one still has an end to report.
+    if (!sameListen && _lastReportedTrackStopped?.id == currentTrack.id) _lastReportedTrackStopped = null;
 
     int previousTrackTotalPlayTimeInMilliseconds = 0;
     // if there is a **previous** track
@@ -646,8 +664,8 @@ class PlaybackHistoryService {
         (previousState.playing || previousState.updatePosition != Duration.zero);
 
     if (FinampSettingsHelper.finampSettings.isOffline) {
-      // In a reloaded queue it goes on, and is logged once it's over.
-      if (shouldReportPreviousTrack && !reloaded) {
+      // In a reloaded queue it goes on, and is logged once it's over. The last one of a queue was logged at its end.
+      if (shouldReportPreviousTrack && !reloaded && _lastReportedTrackStopped?.id != previousItem.id) {
         await _logOfflineListen(previousItem.item, heard);
       }
       return;
@@ -679,7 +697,7 @@ class PlaybackHistoryService {
       try {
         _resetPeriodicUpdates(); // delay next periodic update to avoid race conditions with old data
         //!!! allow reporting the same track here so that skipping after looping a single track is reported correctly
-        _lastReportedTrackStopped = previousItem;
+        _lastReportedTrackStopped = previousItem?.id == currentItem.id ? null : previousItem;
         await _jellyfinApiHelper.stopPlaybackProgress(previousTrackPlaybackData);
         //TODO also mark the track as played in the user data: https://api.jellyfin.org/openapi/api.html#tag/Playstate/operation/MarkPlayedItem
       } catch (e) {

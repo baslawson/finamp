@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/extensions/localizations.dart';
+import 'package:finamp/services/device_sound_profiles.dart';
 import 'package:finamp/services/headphone_eq_service.dart';
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
@@ -15,17 +16,30 @@ class HeadphoneToneControls extends StatefulWidget {
 class _HeadphoneToneControlsState extends State<HeadphoneToneControls> {
   HeadphoneTone? _tone;
   bool? _before;
+  String? _device = DeviceSoundProfiles.active;
   bool _busy = false;
   @override
   void initState() {
     super.initState();
-    HeadphoneEqService.loadTone().then((v) {
-      if (mounted) setState(() => _tone = v);
-    });
+    _load();
+    DeviceSoundProfiles.changed.addListener(_onProfile);
+  }
+
+  void _load() => HeadphoneEqService.loadTone().then((v) {
+    if (mounted) setState(() => _tone = v);
+  });
+
+  /// Another device's sound: what's changed here from now on is changed for that one, and it ended the preview.
+  void _onProfile() {
+    if (DeviceSoundProfiles.active == _device) return;
+    _device = DeviceSoundProfiles.active;
+    setState(() => _before = null);
+    _load();
   }
 
   @override
   void dispose() {
+    DeviceSoundProfiles.changed.removeListener(_onProfile);
     if (_before != null) unawaited(HeadphoneEqService.endPreview(widget.equalizer).catchError((Object _) {}));
     super.dispose();
   }

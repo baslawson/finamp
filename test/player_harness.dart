@@ -7,11 +7,13 @@ import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/models/locale_adapter.dart';
 import 'package:finamp/models/theme_mode_adapter.dart';
 import 'package:finamp/services/android_auto_helper.dart';
+import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/network_status.dart';
 import 'package:finamp/services/playback_recovery.dart';
 import 'package:finamp/services/queue_service.dart';
+import 'package:finamp/services/radio_service_helper.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -112,6 +114,20 @@ class Device {
     }
   }
 
+  /// The last song plays to its end.
+  void end() {
+    position = const Duration(minutes: 4).inMilliseconds;
+    state = 4;
+    emit();
+  }
+
+  /// The song ends, and the next one plays.
+  void next() {
+    position = 0;
+    index++;
+    emit();
+  }
+
   /// The source fails while playing: sendError().
   void fail(int atMs, [String? message]) {
     position = atMs;
@@ -156,6 +172,7 @@ class Device {
     }
     if (call.method == 'setVolume') volume = args['volume']! as double;
     if (call.method == 'seek' && state > 1) {
+      if (state == 4) state = 3; // ExoPlayer: loaded, so ready again
       index = args['index'] as int? ?? index;
       position = (args['position'] as int? ?? 0) ~/ 1000;
       emit();
@@ -267,7 +284,15 @@ Future<void> setUpEverything() async {
   settings.audioFadeInDuration = Duration.zero;
   settings.audioFadeOutDuration = Duration.zero;
   await box.put('FinampSettings', settings);
-  GetIt.instance.registerSingleton<ProviderContainer>(ProviderContainer());
+  final container = ProviderContainer(
+    overrides: [
+      // Only asked with Radio on; working it out takes the downloads and the queue.
+      currentRadioAvailabilityStatusProvider.overrideWithValue(RadioModeAvailabilityStatus.available),
+    ],
+  );
+  // The player reads the settings as soon as it's made.
+  await container.read(finampSettingsProvider.future);
+  GetIt.instance.registerSingleton<ProviderContainer>(container);
   GetIt.instance.registerSingleton<FinampUserHelper>(Users());
   GetIt.instance.registerSingleton<AndroidAutoHelper>(Auto());
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

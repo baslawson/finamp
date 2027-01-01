@@ -10,6 +10,7 @@ import '../models/jellyfin_models.dart';
 import 'downloads_service.dart';
 import 'feedback_helper.dart';
 import 'finamp_settings_helper.dart';
+import 'finamp_user_helper.dart';
 import 'jellyfin_api_helper.dart';
 
 part 'favorite_provider.g.dart';
@@ -19,11 +20,29 @@ class IsFavorite extends _$IsFavorite {
   bool _changed = false;
   Future<void>? _initializing;
 
+  /// The account [item] was loaded for, whose heart is in it.
+  (String?, String?)? _account;
+
+  /// Whether another account signed in since, so [item]'s heart says nothing any more.
+  bool _outdated = false;
+
+  /// Goes up with every build: what was asked before, perhaps for another account, isn't taken.
+  int _builds = 0;
+
   @override
   bool build(BaseItemDto? item) {
     if (item == null) {
       return false;
     }
+    final user = GetIt.instance.isRegistered<FinampUserHelper>()
+        ? GetIt.instance<FinampUserHelper>().currentUser
+        : null;
+    final account = (user?.serverId, user?.id);
+    if (account != (_account ??= account)) _outdated = true;
+    final build = ++_builds;
+    ref.onDispose(() => _builds++);
+    _changed = false;
+    _initializing = null;
     ref.listen(finampSettingsProvider.isOffline, (_, value) {
       if (!_changed && value == false) {
         // If we have not had updateFavorite run and are moving from offline to
@@ -32,7 +51,7 @@ class IsFavorite extends _$IsFavorite {
       }
     });
 
-    if ((item.finampOffline ?? false) || item.userData?.isFavorite == null) {
+    if (_outdated || (item.finampOffline ?? false) || item.userData?.isFavorite == null) {
       if (!FinampSettingsHelper.finampSettings.isOffline) {
         // Fetch the latest value from the server to replace the request's default value
         // as soon as possible.
@@ -40,17 +59,18 @@ class IsFavorite extends _$IsFavorite {
           try {
             final jellyfinApiHelper = GetIt.instance<JellyfinApiHelper>();
             var newItem = await jellyfinApiHelper.getItemById(item.id);
-            if (!_changed) {
+            if (!_changed && build == _builds) {
               state = newItem.userData?.isFavorite ?? false;
             }
           } catch (e) {
-            GlobalSnackbar.error(e);
+            if (build == _builds) GlobalSnackbar.error(e);
           }
         });
       }
       // The favorites status in offline items is unreliable, use isFavorite instead
       // if possible.
-      return GetIt.instance<DownloadsService>().isFavorite(item) ?? item.userData?.isFavorite ?? false;
+      return GetIt.instance<DownloadsService>().isFavorite(item) ??
+          (!_outdated && (item.userData?.isFavorite ?? false));
     } else {
       return item.userData?.isFavorite ?? false;
     }
@@ -75,6 +95,7 @@ class IsFavorite extends _$IsFavorite {
     ref.keepAlive();
     _changed = true;
 
+    final build = _builds;
     Future.sync(() async {
       try {
         UserItemDataDto newUserData;
@@ -83,10 +104,12 @@ class IsFavorite extends _$IsFavorite {
         } else {
           newUserData = await jellyfinApiHelper.removeFavorite(item!.id);
         }
+        if (build != _builds) return;
         state = newUserData.isFavorite;
 
         FeedbackHelper.feedback(FeedbackType.heavy);
       } catch (e) {
+        if (build != _builds) return;
         state = oldState;
         GlobalSnackbar.actionFailed(e);
       }

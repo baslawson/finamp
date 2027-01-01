@@ -480,8 +480,8 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
           prioritizeTimeOverSizeThresholds: FinampSettingsHelper
               .finampSettings
               .bufferDisableSizeConstraints, // targetBufferBytes sets the absolute maximum, but if this false and maxBufferDuration is reached, buffering will end
-          bufferForPlaybackDuration: Duration(seconds: 5),
-          bufferForPlaybackAfterRebufferDuration: Duration(seconds: 10),
+          bufferForPlaybackDuration: PlaybackBufferPolicy.beforeStart,
+          bufferForPlaybackAfterRebufferDuration: PlaybackBufferPolicy.afterRunningDry,
         ),
         darwinLoadControl: DarwinLoadControl(
           // preferredForwardBufferDuration:
@@ -1796,17 +1796,18 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
   Future<List<MediaItem>> search(String query, [Map<String, dynamic>? extras]) async {
     _audioServiceBackgroundTaskLogger.info("search: $query ; extras: $extras");
 
-    final previousItemTitle = _androidAutoHelper.lastSearchQuery?.extras?["android.intent.extra.title"] as String?;
+    final previous = _androidAutoHelper.lastSearchQuery;
+    final previousItemTitle = previous?.extras?["android.intent.extra.title"] as String?;
 
     final currentSearchQuery = AndroidAutoSearchQuery(query, extras);
 
     if (previousItemTitle != null) {
       // when voice searching for a track with title + artist, Android Auto / Google Assistant combines the title and artist into a single query, with no way to differentiate them
       // so we try to instead use the title provided in the extras right after the voice search, and just search for that
-      if (query.contains(previousItemTitle)) {
-        // if the the title is fully contained in the query, we can assume that the user clicked on the "Search Results" button on the player screen
+      if (previous!.isAskedBy(query)) {
+        // if the query has nothing but what was asked for, we can assume that the user clicked on the "Search Results" button on the player screen
         currentSearchQuery.rawQuery = previousItemTitle;
-        currentSearchQuery.extras = _androidAutoHelper.lastSearchQuery?.extras;
+        currentSearchQuery.extras = previous.extras;
       } else {
         // otherwise, we assume they're searching for something else, and discard the previous search query
         _androidAutoHelper.setLastSearchQuery(null);

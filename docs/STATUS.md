@@ -13,7 +13,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 - **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.116). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,242 tests on 2027-01-01). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,278 tests on 2027-01-01). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -38,6 +38,24 @@ Not done yet:
 - Tugtainer's settings haven't been checked. They're in its main instance, which needs a login. Since 7 November its agent has only listed containers and inspected images, never updated one. With Jellyfin pinned, this only matters for the other containers.
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
+
+## 1.6.117: music that starts sooner (2027-01-01)
+
+No analyzer update needed.
+
+1. **An alarm with an AI DJ mix starts quickly** (`alarm_mixes.dart`): its songs are chosen ahead, when the alarm is saved, when the app opens, and again after it was heard, also when nobody answers the alarm in the app. They're chosen for one account and library. That's about one AI request per ring, plus one per change. What's kept is checked when it rings: songs that are gone, blocked or heard since are left out. If nothing is ready, or nothing of it can play, the AI is asked then, as before. An AI that refuses is asked again after an hour.
+2. **AI mixes get their full length** (`ai_dj_service.dart`): the AI is told which songs were heard lately. Before, about half of what it chose was dropped for that.
+3. **Music starts sooner** (`playback_buffer_policy.dart`): 2 s of audio before the start instead of 5 s. After running dry it's 10 s, as it was.
+4. **Running mode** (`running_service.dart`): Radio no longer takes over after a few songs, turning off "Set the pace myself" follows the steps again, a change of pace only replaces the songs running mode chose, and leaving the page while it looks for songs gives the start up. What's changed on the page meanwhile counts.
+5. **Lyrics and karaoke:** LRCLIB's timed lyrics are only used for a recording of the same length (3 s), otherwise just the words (`lrclib_service.dart`). A song on a compilation is looked up by its own artist. Saved karaoke plays when the karaoke server can't be reached, and its timed lyrics aren't replaced by plain ones.
+6. **Car** (`android_auto_helper.dart`): without a connection, Tracks lists the downloaded songs, Playlists only those with any, and an artist only their own songs. "Play song by artist" works without an album. A search only takes over a voice request's details when it asks for the same.
+7. **Smaller:** Done in the genre editor adds what was typed. A single song played again after its end counts again, also when the queue was reloaded in between. Offline, a song that ended the queue isn't logged again when songs are added after it. The quiz waits for the connection. The headphone page follows the device that connects. Hearts aren't kept for the next account. The Home section editor shows the sorting of the collection picked. An offline mix that lost its connection halfway takes the same playlist when tried again. Going back waits for a login that's running (30 s at most), with Quick Connect too.
+
+`radio_refill_test.dart` ("a Radio being started goes on …") failed once, on a busy machine: a delayed refill ran after the test before it had closed its storage. It passed three times in a row after that. Only the test's clean-up is involved.
+
+Checked by Codex and a second reviewer, with one recheck. What that found was fixed and tested, but not reviewed again: when a start of running mode or an alarm's mix can still be given up (`stillWanted`, asked just before the queue is replaced), and hearts after switching between accounts. Left as it was: a song whose length Jellyfin doesn't know can still get the timing of another version.
+
+To try on a phone: an alarm with an AI mix (the edit page says when its songs are chosen), how soon songs start at home and on mobile data, a run with Radio on, and the car's lists in offline mode.
 
 ## 1.6.116: the right song, and nothing lost on the way (2027-01-01)
 

@@ -100,12 +100,23 @@ class _EditGenresDialogState extends State<EditGenresDialog> {
     }();
   }
 
-  /// The library's genres matching [typed] that aren't among [genres] yet.
+  /// The library's genres matching [typed] that aren't among [genres] yet: that one first, then those starting with it.
   Iterable<String> _options(String typed, List<String> genres) {
     final wanted = typed.trim().toLowerCase();
     if (wanted.isEmpty) return const [];
     final have = {for (final genre in genres) genre.toLowerCase()};
-    return _known.where((genre) => genre.toLowerCase().contains(wanted) && !have.contains(genre.toLowerCase())).take(8);
+    int rank(String genre) => switch (genre.toLowerCase()) {
+      final name when name == wanted => 0,
+      final name when name.startsWith(wanted) => 1,
+      _ => 2,
+    };
+    final matching = [
+      for (final genre in _known)
+        if (genre.toLowerCase().contains(wanted) && !have.contains(genre.toLowerCase())) genre,
+    ];
+    return [
+      for (final wantedRank in [0, 1, 2]) ...matching.where((genre) => rank(genre) == wantedRank),
+    ].take(8);
   }
 
   void _add(String genre) {
@@ -220,8 +231,14 @@ class _EditGenresDialogState extends State<EditGenresDialog> {
                           prefixIcon: const Icon(TablerIcons.plus),
                         ),
                         onSubmitted: (text) {
-                          // A suggestion showing is the one chosen; otherwise the genre as typed.
-                          if (_options(text, genres).isNotEmpty) return onFieldSubmitted();
+                          // The first suggestion if that's what was being typed; otherwise the genre as typed, also
+                          // one it has already ("Rock", with "Hard Rock" suggested).
+                          final typed = text.trim().toLowerCase();
+                          final has = genres.any((genre) => genre.toLowerCase() == typed);
+                          final first = _options(text, genres).firstOrNull;
+                          if (!has && first != null && first.toLowerCase().startsWith(typed)) {
+                            return onFieldSubmitted();
+                          }
                           _add(text);
                           controller.clear();
                         },

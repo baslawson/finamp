@@ -794,6 +794,9 @@ class QueueService {
     // With [harmonicOrder], whether that order also keeps an energy shape (a shaped Ai DJ mix), which a new harmonic
     // strength mustn't undo by ordering the whole rest of the queue.
     bool keepsShape = false,
+    // Asked just before the queue is replaced, for features whose songs may not be wanted any more by then. Something
+    // else the listener started since counts as that too.
+    bool Function()? stillWanted,
   }) async {
     final request = ++_playbackRequests;
     final harmonicChoices = _harmonicChoices;
@@ -808,6 +811,7 @@ class QueueService {
       skipRadioCacheInvalidation: skipRadioCacheInvalidation,
       beginPlaying: beginPlaying,
       randomizeGenerated: randomizeGenerated,
+      stillWanted: stillWanted == null ? null : () => request == _playbackRequests && stillWanted(),
     );
     // Another list, order or harmonic choice since stands; the list's own harmonic order isn't its any more.
     if (applied && request == _playbackRequests && harmonicChoices == _harmonicChoices) {
@@ -984,6 +988,9 @@ class QueueService {
   /// one took its place, whichever finishes first.
   int _playbackRequests = 0;
 
+  /// For features that take a while to choose their songs: if it went up, the listener plays something else by now.
+  int get playbackRequests => _playbackRequests;
+
   /// Whether every song at the start of the last list was heard in the last day, so it all played: its later
   /// tracks then all play too if they were heard as well.
   bool _startAllHeard = false;
@@ -1012,6 +1019,7 @@ class QueueService {
     bool byHand = false,
     bool tapped = false,
     bool Function()? stillPlaying,
+    bool Function()? stillWanted,
     bool isReload = false,
 
     /// The queue's entries before a reload, in order: what was known about them carries over to their new entries.
@@ -1215,11 +1223,6 @@ class QueueService {
 
       _queueServiceLogger.info("Replacing whole queue with ${itemList.length} items.");
 
-      if (!isRestoredQueue) {
-        archiveSavedQueue();
-        _savedQueueState = SavedQueueState.saving;
-      }
-
       List<FinampQueueItem> newItems = [];
       List<int> newLinearOrder = [];
       List<int> newShuffledOrder;
@@ -1251,6 +1254,15 @@ class QueueService {
       if (newItems.isEmpty) {
         _queueServiceLogger.warning("No tracks could be prepared for playback. Source: $source");
         return false;
+      }
+      // As late as possible: from here on the queue is replaced.
+      if (!(stillWanted?.call() ?? true)) {
+        _queueServiceLogger.info("Not wanted any more: $source");
+        return false;
+      }
+      if (!isRestoredQueue) {
+        archiveSavedQueue();
+        _savedQueueState = SavedQueueState.saving;
       }
       if (newItems.length != itemList.length) {
         final retained = ShuffleRandomness.retainPlayableIndices(
@@ -2055,15 +2067,16 @@ class QueueService {
   }
 
   /// Replaces the upcoming tracks with [slice] without interrupting the current track.
-  /// [pinFirst] preserves an explicitly picked first song through artist spacing.
-  Future<void> replaceUpcoming(PlayableSlice slice, {bool pinFirst = false}) async {
+  /// [pinFirst] preserves an explicitly picked first song through artist spacing. With [leaving], only those go, and
+  /// the queue as it was isn't kept among the saved ones: for a feature that often changes its own songs.
+  Future<void> replaceUpcoming(PlayableSlice slice, {bool pinFirst = false, List<FinampQueueItem>? leaving}) async {
     if (_audioHandler.audioSources.isEmpty || _currentTrack == null) {
       return _startSlicePlayback(slice: slice);
     }
 
-    final upcoming = [..._queueNextUp, ..._queue];
+    final upcoming = leaving ?? [..._queueNextUp, ..._queue];
 
-    archiveSavedQueue();
+    if (leaving == null) archiveSavedQueue();
 
     _order.originalSource = slice.source;
 

@@ -207,6 +207,22 @@ class KaraokeService {
     return _job(await _send('GET', id, part: part), part);
   }
 
+  /// The server's [status], or the copy on this phone ([local]) when the server can't be reached.
+  Future<({KaraokeJob job, bool local})> statusOrSaved(
+    String id, {
+    bool offline = false,
+    KaraokePart part = KaraokePart.vocals,
+  }) async {
+    if (offline) return (job: await status(id, offline: true, part: part), local: true);
+    try {
+      return (job: await status(id, part: part), local: false);
+    } catch (_) {
+      final saved = await _savedJob(id, part);
+      if (saved == null) rethrow;
+      return (job: saved, local: true);
+    }
+  }
+
   Future<KaraokeJob> prepare(String id, {KaraokePart part = KaraokePart.vocals}) async {
     // An older server would queue vocal karaoke for a drum request, so ask it first without changing anything.
     if (part != KaraokePart.vocals) await status(id, part: part);
@@ -349,10 +365,15 @@ class KaraokeService {
     }
   }
 
+  static bool _synced(LyricDto? lyrics) => lyrics?.lyrics?.any((line) => line.start != null) ?? false;
+
+  /// [lyrics], unless only the [saved] ones can be sung along to.
+  static LyricDto? toSing(LyricDto? lyrics, LyricDto? saved) =>
+      lyrics == null || (!_synced(lyrics) && _synced(saved)) ? saved : lyrics;
+
   /// Lyrics to sing [item] with, for keeping with it: those kept before, the server's or LRCLIB's, synced ones first.
   /// Null when there are none to be had now.
   Future<LyricDto?> findLyrics(BaseItemDto item) async {
-    bool synced(LyricDto? lyrics) => lyrics?.lyrics?.any((line) => line.start != null) ?? false;
     LyricDto? found;
     for (final source in <Future<LyricDto?> Function()>[
       () => savedLyrics(item.id.raw),
@@ -361,7 +382,7 @@ class KaraokeService {
     ]) {
       try {
         final lyrics = await source();
-        if (synced(lyrics)) return lyrics;
+        if (_synced(lyrics)) return lyrics;
         found ??= lyrics;
       } catch (e) {
         _logger.info("No lyrics for '${item.name}' from one of the places: $e");

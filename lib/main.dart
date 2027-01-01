@@ -595,6 +595,9 @@ Future<void> _setupPlaybackServices() async {
   unawaited(GenreEqService.initialize());
   unawaited(LockScreenLyricsService.initialize());
   unawaited(Future<void>.delayed(const Duration(seconds: 45), SmartPlaylistService.refreshDue));
+  AlarmService.prepareSoon(const Duration(seconds: 20));
+  // What the AI couldn't choose while Finamp was in the background.
+  AppLifecycleListener(onResume: AlarmService.prepareSoon);
   GetIt.instance.registerSingleton(PlaybackHistoryService());
   GetIt.instance.registerSingleton(AudioServiceHelper());
   final serverSync = ServerSyncService(startImmediately: false);

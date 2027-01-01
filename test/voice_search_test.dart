@@ -20,6 +20,16 @@ import 'package:hive_ce_flutter/adapters.dart';
 
 BaseItemDto _item(String type, String name) => BaseItemDto(id: BaseItemId(name), name: name, type: type);
 
+/// A song on a compilation.
+BaseItemDto _by(String artist, [String? title]) => BaseItemDto(
+  id: BaseItemId('${title ?? 'song'} by $artist'),
+  name: title ?? 'song by $artist',
+  type: 'Audio',
+  artists: [artist],
+  artistItems: [NameIdPair(name: artist, id: BaseItemId(artist))],
+  albumArtists: [NameIdPair(name: 'Various Artists', id: const BaseItemId('various'))],
+);
+
 class _User extends Fake implements FinampUserHelper {
   @override
   FinampUser? get currentUser => null;
@@ -29,6 +39,9 @@ class _Server extends Fake implements JellyfinApiHelper {
   /// Song names by playlist.
   Map<String, List<String>> playlists = {};
   List<String> songs = [];
+
+  /// Songs with an artist.
+  List<BaseItemDto> credited = [];
 
   /// A search that fails.
   String? failing;
@@ -64,6 +77,9 @@ class _Server extends Fake implements JellyfinApiHelper {
     if (searchTerm == failing) throw const SocketException('Connection reset by peer');
     final names = includeItemTypes == 'Playlist' ? playlists.keys : songs;
     return [
+      if (includeItemTypes == 'Audio')
+        for (final song in credited)
+          if (song.name!.toLowerCase().contains(searchTerm!.toLowerCase())) song,
       for (final name in names)
         if (name.toLowerCase().contains(searchTerm!.toLowerCase())) _item(includeItemTypes!, name),
     ].take(limit!).toList();
@@ -77,11 +93,32 @@ class _Downloads extends Fake implements DownloadsService {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => switch (invocation.memberName) {
+    #getAllCollections when invocation.namedArguments[#nameFilter] == null => Future.value([
+      // Like the real one, without a type also those that have nothing downloaded.
+      for (final type in (invocation.namedArguments[#includeItemTypes] as List<BaseItemDtoType>?) ?? [null])
+        for (final name in [
+          if (type == null) 'Nothing downloaded',
+          if (type != BaseItemDtoType.album) ...playlists,
+          if (type == BaseItemDtoType.album) 'Compilation',
+        ])
+          DownloadStub.fromItem(
+            type: DownloadItemType.collection,
+            item: _item(type == BaseItemDtoType.album ? 'MusicAlbum' : 'Playlist', name),
+          ),
+    ]),
     #getAllCollections => Future.value([
       for (final name in playlists)
         if (name.toLowerCase().contains((invocation.namedArguments[#nameFilter] as String).toLowerCase()))
           DownloadStub.fromItem(type: DownloadItemType.collection, item: _item('Playlist', name)),
     ]),
+    #getCollectionInfo => Future<DownloadStub?>.value(
+      DownloadStub.fromItem(
+        type: DownloadItemType.collection,
+        item: _item('MusicArtist', (invocation.namedArguments[#id] as BaseItemId).raw),
+      ),
+    ),
+    #getCollectionTracks when (invocation.positionalArguments.single as BaseItemDto).name == 'Compilation' =>
+      Future.value([for (final artist in ['Adele', 'Other', 'Adele']) _by(artist)]),
     #getCollectionTracks => Future.value([_item('Audio', 'Downloaded')]),
     #getAllTracks => Future.value([
       for (final name in invocation.namedArguments[#nameFilter] == null ? all : found)
@@ -108,7 +145,8 @@ class _Queue extends Fake implements QueueService {
 
 class _Mixes extends Fake implements AudioServiceHelper {
   @override
-  Future<void> startInstantMixForItem(BaseItemDto item) async => _played.add('mix: ${item.name}');
+  Future<void> startInstantMixForItem(BaseItemDto item) async =>
+      _played.add('mix: ${item.artists == null ? item.name : item.id.raw}');
 }
 
 void main() {
@@ -209,6 +247,34 @@ void main() {
       expect(_played, ['mix: Yesterday']);
     }
   });
+  test('a title and artist find the song, also without its album', () async {
+    server.credited = [_by('Lionel Richie', 'Hello'), _by('Adele', 'Hello')];
+    addTearDown(() => server.credited = []);
+    for (final album in [null, '25']) {
+      _played.clear();
+      await car.playFromSearch(
+        AndroidAutoSearchQuery('hello adele', {
+          'android.intent.extra.title': 'Hello',
+          'android.intent.extra.artist': 'Adele',
+          'android.intent.extra.album': ?album,
+        }),
+      );
+      expect(_played, ['mix: Hello by Adele']);
+    }
+  });
+  test('a search is taken for an earlier voice request only when it asks for the same', () {
+    final asked = AndroidAutoSearchQuery('hello adele', {
+      'android.intent.extra.title': 'Hello',
+      'android.intent.extra.artist': 'Adele',
+    });
+    for (final same in ['hello adele', 'Hello', 'Hello by Adele']) {
+      expect(asked.isAskedBy(same), isTrue, reason: same);
+    }
+    for (final other in ['Hello Goodbye', 'Adele', '', 'hello adele live']) {
+      expect(asked.isAskedBy(other), isFalse, reason: other);
+    }
+    expect(AndroidAutoSearchQuery('hello', null).isAskedBy('hello'), isFalse);
+  });
   test('nothing found plays nothing', () async => expect(await ask('something else'), isEmpty));
 
   group('offline', () {
@@ -231,6 +297,33 @@ void main() {
         ..found = ['Chill'];
       expect(await ask('chill'), ['playlist: Downloaded']);
       downloads.playlists = [];
+    });
+
+    Future<List<String?>> browse(ContentType type) async => [
+      for (final item in await car.getBaseItems(
+        MediaItemId(contentType: type, parentType: MediaItemParentType.rootCollection),
+      ))
+        item.name,
+    ];
+
+    test('the lists in the car have what is downloaded, sorted', () async {
+      downloads
+        ..all = ['Yesterday', 'Another']
+        ..playlists = ['Chilled evenings', 'Chill'];
+      expect(await browse(ContentType.tracks), ['Another', 'Yesterday']);
+      expect(await browse(ContentType.playlists), ['Chill', 'Chilled evenings']);
+      downloads.playlists = [];
+    });
+
+    test("an artist's songs are only theirs, also on a compilation", () async {
+      final songs = await car.getBaseItems(
+        MediaItemId(
+          contentType: ContentType.performingArtists,
+          parentType: MediaItemParentType.collection,
+          itemId: const BaseItemId('Adele'),
+        ),
+      );
+      expect(songs.map((song) => song.name), ['song by Adele', 'song by Adele']);
     });
 
     test("a song that isn't downloaded doesn't start another", () async {
