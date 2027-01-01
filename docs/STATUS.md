@@ -5,12 +5,12 @@ Working notes for this fork. This repository is public: no server addresses, acc
 ## Where things are
 
 - Branch `library-search`, pushed to the `fork` remote (`baslawson/finamp`). `origin` is upstream `jmshrv/finamp`.
-- Latest release: **1.6.115** (`dfe4cccd`), built on `8ad57e48`: a better alarm. It was released before anyone had tried it on a phone. Before it, 1.6.114 (`6cab182d`): the alarm without a connection, and fixes for a bad connection.
+- Latest release: **1.6.116** (`8bb64e4a`), built on `4952e8bd`: fixes only, not tried on a phone before the release. Before it, 1.6.115 (`dfe4cccd`): a better alarm.
 - Release steps:
   1. Commit the change. Its message body becomes the release notes, so write it for users.
   2. Commit the `pubspec.yaml` version bump as `Release X.Y.Z`, directly after it.
   3. Tag `vX.Y.Z` and push the branch and the tag. `release-plus.yml` tests, builds the signed APKs and publishes.
-- **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.115). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
+- **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.116). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
 - Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,242 tests on 2027-01-01). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
