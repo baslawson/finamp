@@ -34,6 +34,9 @@ class _Server extends Fake implements JellyfinApiHelper {
   String? failing;
 
   @override
+  Future<BaseItemDto> getItemById(BaseItemId itemId) async => _item('Audio', itemId.raw);
+
+  @override
   Future<List<BaseItemDto>?> getItems({
     BaseItemDto? parentItem,
     BaseItemId? libraryFilter,
@@ -191,6 +194,20 @@ void main() {
   test('an empty playlist leaves it to a song', () async {
     server.songs.add('Empty road');
     expect(await ask('empty road'), ['mix: Empty road']);
+  });
+  test('tapping a song in a list plays it, with songs like it', () async {
+    for (final parent in [MediaItemParentType.collection, MediaItemParentType.instantMix]) {
+      _played.clear();
+      await car.playFromMediaId(
+        MediaItemId(
+          contentType: ContentType.tracks,
+          parentType: parent,
+          parentId: const BaseItemId('Album'),
+          itemId: const BaseItemId('Yesterday'),
+        ),
+      );
+      expect(_played, ['mix: Yesterday']);
+    }
   });
   test('nothing found plays nothing', () async => expect(await ask('something else'), isEmpty));
 

@@ -7,6 +7,9 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.net.toUri
@@ -26,6 +29,9 @@ object MusicAlarm {
     private const val REQUEST_ALARM = 7311
     private const val REQUEST_SNOOZE = 7312
 
+    /** The phone's own alarm sound, playing because there's no music to wake up to. */
+    private var sound: MediaPlayer? = null
+
     data class Settings(val enabled: Boolean, val hour: Int, val minute: Int, val days: Int)
 
     fun load(context: Context): Settings {
@@ -40,6 +46,7 @@ object MusicAlarm {
 
     /** Saves the alarm and schedules it. Returns the next ring time, or null when it's off. */
     fun save(context: Context, settings: Settings): Long? {
+        val wasEnabled = load(context).enabled
         val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean("enabled", settings.enabled)
             .putInt("hour", settings.hour)
@@ -48,6 +55,9 @@ object MusicAlarm {
             // Written before this returns: an import counts as done only once everything is.
             .commit()
         check(saved) { "Couldn't save the alarm" }
+        // Off is off: also what's still to come of the one that rang. But one that was off already, as a one-time alarm
+        // is once it has rung, is only being changed.
+        if (wasEnabled && !settings.enabled) cancelSnooze(context)
         return schedule(context)
     }
 
@@ -56,6 +66,8 @@ object MusicAlarm {
         val settings = load(context)
         val fire = fireIntent(context, REQUEST_ALARM, snooze = false)
         alarmManager.cancel(fire)
+        // Android forgets this one too when it restarts.
+        snoozedUntil(context)?.let { setSnooze(context, it) }
         if (!settings.enabled) return null
         val next = nextTrigger(settings, Calendar.getInstance())
         alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(next, openIntent(context)), fire)
@@ -64,11 +76,58 @@ object MusicAlarm {
 
     fun snooze(context: Context, minutes: Int): Long {
         val time = System.currentTimeMillis() + minutes * 60_000L
+        setSnooze(context, time)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("snoozedUntil", time).apply()
+        return time
+    }
+
+    private fun setSnooze(context: Context, time: Long) =
         context.getSystemService(AlarmManager::class.java).setAlarmClock(
             AlarmManager.AlarmClockInfo(time, openIntent(context)),
             fireIntent(context, REQUEST_SNOOZE, snooze = true),
         )
-        return time
+
+    /** When a snoozed alarm rings again, or null when there's none. */
+    fun snoozedUntil(context: Context): Long? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("snoozedUntil", 0)
+            .takeIf { it > System.currentTimeMillis() }
+
+    fun cancelSnooze(context: Context) {
+        context.getSystemService(AlarmManager::class.java).cancel(fireIntent(context, REQUEST_SNOOZE, snooze = true))
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("snoozedUntil").apply()
+    }
+
+    /** Plays the phone's alarm sound until [stopSound]. Returns whether there is one to play. */
+    fun playSound(context: Context): Boolean {
+        if (sound != null) return true
+        for (type in listOf(RingtoneManager.TYPE_ALARM, RingtoneManager.TYPE_RINGTONE, RingtoneManager.TYPE_NOTIFICATION)) {
+            val uri = RingtoneManager.getActualDefaultRingtoneUri(context, type) ?: RingtoneManager.getDefaultUri(type)
+                ?: continue
+            val player = MediaPlayer()
+            try {
+                player.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+                player.setDataSource(context, uri)
+                player.isLooping = true
+                player.prepare()
+                player.start()
+                sound = player
+                return true
+            } catch (e: Exception) {
+                // Removed, or not allowed to be read: the next one.
+                player.release()
+            }
+        }
+        return false
+    }
+
+    fun stopSound() {
+        sound?.release()
+        sound = null
     }
 
     /**
@@ -146,7 +205,9 @@ class MusicAlarmReceiver : BroadcastReceiver() {
         if (intent.action == MusicAlarm.ACTION_FIRE) {
             MusicAlarm.ring(context)
             val settings = MusicAlarm.load(context)
-            if (!intent.getBooleanExtra(MusicAlarm.EXTRA_SNOOZE, false) && settings.days == 0) {
+            val snooze = intent.getBooleanExtra(MusicAlarm.EXTRA_SNOOZE, false)
+            if (snooze) MusicAlarm.cancelSnooze(context)
+            if (!snooze && settings.days == 0) {
                 // A one-time alarm turns itself off once it has rung.
                 // Failing to save that mustn't stop it ringing.
                 runCatching { MusicAlarm.save(context, settings.copy(enabled = false)) }

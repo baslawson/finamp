@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:collection/collection.dart';
 import 'package:chopper/chopper.dart' show ChopperHttpException;
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/models/jellyfin_models.dart';
@@ -12,6 +13,7 @@ import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/artist_spacing.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/listening_preferences.dart';
+import 'package:finamp/services/music_screen_provider.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/safe_file.dart';
 import 'package:finamp/services/skip_service.dart';
@@ -197,6 +199,72 @@ class SmartPlaylistService {
     _ => "Ascending",
   };
 
+  /// At most [limit] songs matching [playlist]'s play count, which takes asking on: in a large library the first ones
+  /// may all be others.
+  static Future<List<BaseItemDto>> _askOn(
+    Future<List<BaseItemDto>> Function({int start, int? count}) ask,
+    SmartPlaylist playlist,
+    int limit,
+  ) async {
+    final count = max(limit, 500);
+    final seen = <BaseItemId>{}, matching = <BaseItemDto>[];
+    // At random each page is a new draw, which brings ever fewer new songs.
+    for (var page = 0; page < 10 || playlist.order != SmartPlaylistOrder.random; page++) {
+      final tracks = await ask(start: page * count, count: count);
+      final known = seen.length;
+      for (final track in tracks) {
+        if (seen.add(track.id) && matchesPlayCount(playlist.playCount, track.userData?.playCount ?? 0)) {
+          matching.add(track);
+        }
+      }
+      if (tracks.length < count || seen.length == known || matching.length >= playlist.size * 2) break;
+    }
+    return matching.take(limit).toList();
+  }
+
+  /// All that's played often: the server can't pick those, but it can put them first.
+  static Future<List<BaseItemDto>> _oftenPlayed(
+    Future<List<BaseItemDto>> Function({int start, int? count, String? sortBy, String? sortOrder}) ask,
+  ) async {
+    const count = 500;
+    final found = <BaseItemId, BaseItemDto>{};
+    for (var page = 0; ; page++) {
+      final known = found.length;
+      final tracks = await ask(
+        start: page * count,
+        count: count,
+        sortBy: _sortBy(SmartPlaylistOrder.mostPlayed),
+        sortOrder: _sortOrder(SmartPlaylistOrder.mostPlayed),
+      );
+      for (final track in tracks) {
+        if (matchesPlayCount(PlayCountRule.often, track.userData?.playCount ?? 0)) found[track.id] = track;
+      }
+      if (tracks.length < count || found.length == known) break;
+      if (!matchesPlayCount(PlayCountRule.often, tracks.last.userData?.playCount ?? 0)) break;
+    }
+    return found.values.toList();
+  }
+
+  /// The most played [tracks] in another [order], as the server would give them.
+  static List<BaseItemDto> _ordered(List<BaseItemDto> tracks, SmartPlaylistOrder order) => switch (order) {
+    SmartPlaylistOrder.mostPlayed => tracks,
+    SmartPlaylistOrder.leastPlayed => tracks.reversed.toList(),
+    SmartPlaylistOrder.random => [...tracks]..shuffle(),
+    SmartPlaylistOrder.oldestRelease => _byRelease(tracks),
+    SmartPlaylistOrder.newestRelease => _byRelease(tracks).reversed.toList(),
+    SmartPlaylistOrder.recentlyAdded => sortItems(tracks, SortBy.dateCreated, SortOrder.descending),
+  };
+
+  /// Oldest first. Many songs only have the year of their release.
+  static List<BaseItemDto> _byRelease(List<BaseItemDto> tracks) {
+    DateTime released(BaseItemDto track) =>
+        DateTime.tryParse(track.premiereDate ?? "") ?? DateTime.utc(track.productionYear ?? 1);
+    return tracks.sorted((a, b) {
+      final time = released(a).compareTo(released(b));
+      return time != 0 ? time : (a.nameForSorting ?? a.name ?? "").compareTo(b.nameForSorting ?? b.name ?? "");
+    });
+  }
+
   /// The tracks that currently match [playlist]'s rules, in its order.
   static Future<List<BaseItemDto>> tracks(SmartPlaylist playlist) async {
     final api = GetIt.instance<JellyfinApiHelper>();
@@ -219,7 +287,14 @@ class SmartPlaylistService {
 
     // Play counts and skips are filtered here, so ask for more when they'll thin the results out.
     final filtered = playlist.playCount != PlayCountRule.any || playlist.leaveOutSkipped;
-    final pool =
+    final limit = filtered ? min(playlist.size * 4, 2000) : playlist.size;
+    Future<List<BaseItemDto>> ask({
+      int start = 0,
+      int? count,
+      String? sortBy,
+      String? sortOrder,
+      String? filters,
+    }) async =>
         await api.getItems(
           parentItem: library,
           includeItemTypes: BaseItemDtoType.track.jellyfinName,
@@ -227,11 +302,19 @@ class SmartPlaylistService {
           genreFilters: genreIds,
           years: years,
           isFavorite: playlist.favoritesOnly ? true : null,
-          sortBy: _sortBy(playlist.order),
-          sortOrder: _sortOrder(playlist.order),
-          limit: filtered ? min(playlist.size * 4, 2000) : playlist.size,
+          filters: filters,
+          sortBy: sortBy ?? _sortBy(playlist.order),
+          sortOrder: sortOrder ?? _sortOrder(playlist.order),
+          startIndex: start,
+          limit: count ?? limit,
         ) ??
         [];
+    final pool = switch (playlist.playCount) {
+      PlayCountRule.any => await ask(),
+      PlayCountRule.never => await ask(filters: "IsUnplayed"),
+      PlayCountRule.rarely => await _askOn(ask, playlist, limit),
+      PlayCountRule.often => _ordered(await _oftenPlayed(ask), playlist.order).take(limit).toList(),
+    };
     final chance = playlist.leaveOutSkipped ? await SkipService.chanceToPlay() : null;
     await ListeningPreferences.ensureLoaded();
     await PlayedRecently.ensureLoaded();

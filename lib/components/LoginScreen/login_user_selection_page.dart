@@ -1,11 +1,14 @@
 import 'package:finamp/components/Buttons/simple_button.dart';
 import 'package:finamp/components/finamp_icon.dart';
+import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/l10n/app_localizations.dart';
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/feedback_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
+import 'package:finamp/services/self_repair.dart';
 import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' as widgets show ConnectionState;
 import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
 import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
@@ -37,25 +40,70 @@ class LoginUserSelectionPage extends StatefulWidget {
 class _LoginUserSelectionPageState extends State<LoginUserSelectionPage> {
   final jellyfinApiHelper = GetIt.instance<JellyfinApiHelper>();
 
+  /// The secret that's being waited for: only the latest code shown counts.
+  String? _awaited;
+
   void waitForQuickConnect() async {
-    await Future.doWhile(() async {
+    final secret = widget.connectionState.quickConnectState?.secret;
+    // Already waiting: this is called again whenever the page is drawn.
+    if (secret == null || secret == _awaited) return;
+    _awaited = secret;
+    while (true) {
       await Future<void>.delayed(const Duration(seconds: 1));
-      final quickConnectState = await jellyfinApiHelper.updateQuickConnect(widget.connectionState.quickConnectState!);
-      widget.connectionState.quickConnectState = quickConnectState;
-      _quickConnectLogger.fine("Quick connect state: ${quickConnectState.toString()}");
-      return !(quickConnectState?.authenticated ?? false) && mounted;
-    });
-
-    // If we exited loop due to unmount return, otherwise we have authenticated and need to finalize
-    if (!mounted) return;
-
-    await jellyfinApiHelper.authenticateWithQuickConnect(widget.connectionState.quickConnectState!);
+      if (!mounted || _awaited != secret) return;
+      try {
+        if (!(widget.connectionState.quickConnectState?.authenticated ?? false)) {
+          final quickConnectState = await jellyfinApiHelper.updateQuickConnect(
+            widget.connectionState.quickConnectState!,
+          );
+          if (!mounted || _awaited != secret) return;
+          widget.connectionState.quickConnectState = quickConnectState;
+          _quickConnectLogger.fine("Quick connect authenticated: ${quickConnectState?.authenticated}");
+          if (!(quickConnectState?.authenticated ?? false)) continue;
+        }
+        await jellyfinApiHelper.authenticateWithQuickConnect(widget.connectionState.quickConnectState!);
+        break;
+      } catch (e) {
+        // A short loss of the connection: the code still stands.
+        if (SelfRepair.canPass(e)) continue;
+        if (!mounted || _awaited != secret) return;
+        _quickConnectLogger.warning("Quick connect failed, asking for a new code", e);
+        GlobalSnackbar.actionFailed(e);
+        setState(() {
+          _code = _newCode();
+        });
+        return;
+      }
+    }
 
     if (!mounted) return;
     widget.onAuthenticated?.call();
   }
 
-  late Future<bool> canQuickConnect = jellyfinApiHelper.checkQuickConnect();
+  late Future<bool> canQuickConnect = _onceConnected(jellyfinApiHelper.checkQuickConnect);
+
+  /// Asked for once, not each time the page is drawn: that would replace the code being approved.
+  Future<QuickConnectState>? _code;
+
+  Future<QuickConnectState> _newCode() {
+    // An earlier one isn't waited for any more, so it's not shown either.
+    widget.connectionState.quickConnectState = null;
+    return _onceConnected(jellyfinApiHelper.initiateQuickConnect);
+  }
+
+  /// Goes on trying while there's no connection.
+  Future<T> _onceConnected<T>(Future<T> Function() ask) async {
+    while (true) {
+      try {
+        return await ask();
+      } catch (e) {
+        if (!SelfRepair.canPass(e)) rethrow;
+        await Future<void>.delayed(const Duration(seconds: 2));
+        if (!mounted) rethrow;
+      }
+    }
+  }
+
   late Future<PublicUsersResponse> publicUsers = jellyfinApiHelper.loadPublicUsers();
 
   @override
@@ -93,12 +141,13 @@ class _LoginUserSelectionPageState extends State<LoginUserSelectionPage> {
                 final quickConnectAvailable = snapshot.data ?? false;
                 if (snapshot.hasData && quickConnectAvailable) {
                   _quickConnectLogger.info("Quick connect available, initiating...");
-                  widget.connectionState.quickConnectState = null;
                   return FutureBuilder<QuickConnectState>(
-                    future: jellyfinApiHelper.initiateQuickConnect(),
+                    future: _code ??= _newCode(),
                     builder: (context, snapshot) {
-                      if (snapshot.hasData) {
-                        widget.connectionState.quickConnectState = snapshot.data;
+                      if (snapshot.hasData && snapshot.connectionState == widgets.ConnectionState.done) {
+                        if (snapshot.data!.secret != _awaited) {
+                          widget.connectionState.quickConnectState = snapshot.data;
+                        }
                         widget.connectionState.isConnected = true;
                         _quickConnectLogger.info(
                           "Quick connect state: ${widget.connectionState.quickConnectState.toString()}",

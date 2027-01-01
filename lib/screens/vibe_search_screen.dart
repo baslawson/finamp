@@ -22,7 +22,8 @@ import 'package:permission_handler/permission_handler.dart';
 /// Loads tracks by id from the server, keeping the given order.
 Future<List<BaseItemDto>> _tracksInOrder(List<String> ids) async {
   if (ids.isEmpty) return [];
-  final tracks = await GetIt.instance<JellyfinApiHelper>().getItems(itemIds: [for (final id in ids) BaseItemId(id)]) ?? [];
+  final tracks =
+      await GetIt.instance<JellyfinApiHelper>().getItems(itemIds: [for (final id in ids) BaseItemId(id)]) ?? [];
   final byId = {for (final track in tracks) track.id.raw.replaceAll("-", ""): track};
   return [for (final id in ids) ?byId[id.replaceAll("-", "")]];
 }
@@ -118,6 +119,8 @@ class _VibeSearchScreenState extends ConsumerState<VibeSearchScreen> {
 
   void _search(String description) {
     _controller.text = description;
+    final again = _vibeResultsProvider(description.trim());
+    if (ref.exists(again) && ref.read(again).hasError) ref.invalidate(again);
     setState(() => _description = description.trim());
   }
 
@@ -284,7 +287,9 @@ class _IdentifyDialogState extends State<_IdentifyDialog> {
               spacing: 16,
               children: [
                 const CircularProgressIndicator(),
-                Expanded(child: Text(_listening ? context.l10n.whatsThisSongListening : context.l10n.whatsThisSongMatching)),
+                Expanded(
+                  child: Text(_listening ? context.l10n.whatsThisSongListening : context.l10n.whatsThisSongMatching),
+                ),
               ],
             ),
       actions: [

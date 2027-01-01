@@ -9,6 +9,7 @@ import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/library_matcher.dart';
 import 'package:finamp/services/listening_log_service.dart';
 import 'package:finamp/services/listenbrainz_client.dart';
+import 'package:finamp/services/network_status.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/scrobble_service.dart';
 import 'package:get_it/get_it.dart';
@@ -33,7 +34,7 @@ class OnThisDayService {
   /// When nothing was played on the day itself, plays this many days around it count too.
   static const widerWindowDays = 3;
 
-  static ({String day, List<OnThisDayYear> years, bool widened})? _cache;
+  static ({String day, String? user, List<OnThisDayYear> years, bool widened})? _cache;
 
   static String _dayKey(DateTime now) => "${now.year}-${now.month}-${now.day}";
 
@@ -72,14 +73,19 @@ class OnThisDayService {
   static Future<({List<OnThisDayYear> years, bool widened})> load({DateTime? now}) async {
     now ??= DateTime.now();
     final cached = _cache;
-    if (cached != null && cached.day == _dayKey(now)) return (years: cached.years, widened: cached.widened);
+    final user = GetIt.instance<FinampUserHelper>().currentUserId;
+    if (cached != null && cached.day == _dayKey(now) && cached.user == user) {
+      return (years: cached.years, widened: cached.widened);
+    }
+    var complete = true;
+    void failed() => complete = false;
 
     Future<List<({DateTime time, String title, String artist, String? trackId})>> collect(int windowDays) async {
       final sources = await Future.wait([
         _fromLog(now!, windowDays),
-        _fromListenBrainz(now, windowDays),
-        _fromLastFm(now, windowDays),
-        _fromPlaybackReporting(now, windowDays),
+        _fromListenBrainz(now, windowDays, failed),
+        _fromLastFm(now, windowDays, failed),
+        _fromPlaybackReporting(now, windowDays, failed),
       ]);
       return sources.flattened.toList();
     }
@@ -91,18 +97,24 @@ class OnThisDayService {
       plays = await collect(widerWindowDays);
     }
     final years = group(plays);
-    _cache = (day: _dayKey(now), years: years, widened: widened);
+    // Without a connection there can be more to it, so it's asked again next time.
+    if (complete) _cache = (day: _dayKey(now), user: user, years: years, widened: widened);
     return (years: years, widened: widened);
   }
+
+  /// Whether a service that answered [status] can still give its part later, unlike one that refuses or doesn't have it.
+  static bool _passes(int status) => status >= 500 || status == 429;
 
   static Future<List<({DateTime time, String title, String artist, String? trackId})>> _fromLog(
     DateTime now,
     int windowDays,
   ) async {
     try {
+      final account = ListeningLogService.shortFor(ListeningLogService.account());
       return [
         for (final listen in await ListeningLogService.load(forLearning: true))
-          if (isAround(listen.time, now, windowDays))
+          // Those from before accounts were told apart can be anyone's.
+          if ((listen.account == null || listen.account == account) && isAround(listen.time, now, windowDays))
             (time: listen.time, title: listen.track, artist: listen.artist ?? "", trackId: listen.trackId),
       ];
     } catch (e) {
@@ -123,6 +135,7 @@ class OnThisDayService {
   static Future<List<({DateTime time, String title, String artist, String? trackId})>> _fromListenBrainz(
     DateTime now,
     int windowDays,
+    void Function() failed,
   ) async {
     final user = (await ScrobbleService.loadSettings()).listenBrainzUser;
     if (user == null) return [];
@@ -140,6 +153,7 @@ class OnThisDayService {
                 );
             final response = await ListenBrainzClient.shared.get(uri).timeout(const Duration(seconds: 30));
             if (response.statusCode != 200) {
+              if (_passes(response.statusCode)) failed();
               return const <({DateTime time, String title, String artist, String? trackId})>[];
             }
             final listens =
@@ -157,6 +171,7 @@ class OnThisDayService {
             ].where((play) => play.title.isNotEmpty && isAround(play.time, now, windowDays)).toList();
           } catch (e) {
             _logger.info("ListenBrainz history failed: $e");
+            if (NetworkStatus.isNetworkFailure(e)) failed();
             return const <({DateTime time, String title, String artist, String? trackId})>[];
           }
         }(),
@@ -167,6 +182,7 @@ class OnThisDayService {
   static Future<List<({DateTime time, String title, String artist, String? trackId})>> _fromLastFm(
     DateTime now,
     int windowDays,
+    void Function() failed,
   ) async {
     final reader = await ScrobbleService.lastFmReader();
     if (reader == null) return [];
@@ -187,6 +203,7 @@ class OnThisDayService {
             );
             final response = await http.get(uri).timeout(const Duration(seconds: 15));
             if (response.statusCode != 200) {
+              if (_passes(response.statusCode)) failed();
               return const <({DateTime time, String title, String artist, String? trackId})>[];
             }
             final recent = (jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>)["recenttracks"];
@@ -207,6 +224,7 @@ class OnThisDayService {
             ].where((play) => play.title.isNotEmpty && isAround(play.time, now, windowDays)).toList();
           } catch (e) {
             _logger.info("Last.fm history failed: $e");
+            if (NetworkStatus.isNetworkFailure(e)) failed();
             return const <({DateTime time, String title, String artist, String? trackId})>[];
           }
         }(),
@@ -219,6 +237,7 @@ class OnThisDayService {
   static Future<List<({DateTime time, String title, String artist, String? trackId})>> _fromPlaybackReporting(
     DateTime now,
     int windowDays,
+    void Function() failed,
   ) async {
     final user = GetIt.instance<FinampUserHelper>().currentUser;
     if (user == null) return [];
@@ -243,7 +262,10 @@ class OnThisDayService {
             body: jsonEncode({"CustomQueryString": query, "ReplaceUserId": false}),
           )
           .timeout(const Duration(seconds: 15));
-      if (response.statusCode != 200) return [];
+      if (response.statusCode != 200) {
+        if (_passes(response.statusCode)) failed();
+        return [];
+      }
       final rows = ((jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>)["results"] as List<dynamic>)
           .cast<List<dynamic>>();
       final played = [
@@ -269,6 +291,7 @@ class OnThisDayService {
       ];
     } catch (e) {
       _logger.info("Playback Reporting history unavailable: $e");
+      if (NetworkStatus.isNetworkFailure(e)) failed();
       return [];
     }
   }

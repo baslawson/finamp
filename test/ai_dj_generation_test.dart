@@ -185,6 +185,38 @@ void main() {
       expect(queue.randomizeGenerated, isFalse);
     });
   }
+  test("a mix that isn't wanted any more once it's ready doesn't play", () async {
+    for (final wanted in [false, true]) {
+      await http.runWithClient(
+        () => AiDjService.playMix('Rock', trackCount: 3, wanted: () => wanted),
+        () => MockClient((request) async {
+          if (request.method == 'GET') return http.Response('{"models":[],"data":[]}', 200);
+          final result = jsonEncode({
+            'name': 'Rock',
+            'artistsRequested': false,
+            'energyShape': 'free',
+            'tracks': [0, 1, 2],
+          });
+          return http.Response(
+            jsonEncode({
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {'text': result},
+                    ],
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+      expect(queue.starts, wanted ? 1 : 0);
+    }
+  });
+
   test('a failed mix leaves the existing playback queue intact and never switches to Claude', () async {
     final hosts = <String>[];
     await expectLater(

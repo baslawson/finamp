@@ -1,11 +1,16 @@
+// Which kind of device was disconnected is still marked experimental in audio_session.
+// ignore_for_file: experimental_member_use
+
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:audio_session/audio_session.dart';
 import 'package:finamp/services/ai_service.dart';
 import 'package:finamp/services/music_player_background_task.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:get_it/get_it.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
@@ -26,6 +31,19 @@ class SleepSoundsService {
 
   static final _player = AudioPlayer(handleInterruptions: false, handleAudioSessionActivation: false);
   static StreamSubscription<bool>? _musicSubscription;
+  @visibleForTesting
+  static Future<AudioSession> Function() audioSession = () => AudioSession.instance;
+  static final _sessionSubscriptions = <StreamSubscription<dynamic>>[];
+
+  /// What earbuds, headphones and the like report as.
+  static const _personal = {
+    AudioDeviceType.bluetoothA2dp,
+    AudioDeviceType.bluetoothLe,
+    AudioDeviceType.wiredHeadset,
+    AudioDeviceType.wiredHeadphones,
+    AudioDeviceType.usbAudio,
+    AudioDeviceType.hearingAid,
+  };
   static SleepSoundSettings _settings = (sound: SleepSound.rain, volume: 0.5, followMusic: false);
 
   /// Whether a sound is on (it may be paused along with the music).
@@ -62,6 +80,8 @@ class SleepSoundsService {
     isOn = true;
     playing.add(true);
     _followMusic();
+    await _followSession();
+    if (!isOn) return;
     final musicPlaying = GetIt.instance<MusicPlayerBackgroundTask>().playbackState.value.playing;
     if (!_settings.followMusic || musicPlaying) unawaited(_player.play());
   }
@@ -71,7 +91,36 @@ class SleepSoundsService {
     playing.add(false);
     await _musicSubscription?.cancel();
     _musicSubscription = null;
+    for (final subscription in _sessionSubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    _sessionSubscriptions.clear();
     await _player.stop();
+  }
+
+  /// Goes silent when the earbuds disconnect, rather than going on out loud, and waits while there's a call.
+  static Future<void> _followSession() async {
+    final session = await audioSession();
+    if (!isOn || _sessionSubscriptions.isNotEmpty) return;
+    // The music pauses then too, and this comes back along with it when it follows that.
+    void disconnected() => unawaited(_settings.followMusic ? _player.pause() : stop());
+    _sessionSubscriptions.addAll([
+      session.becomingNoisyEventStream.listen((_) => disconnected()),
+      // The other only comes while the app has the sound to itself, which it may never have had without music.
+      session.devicesChangedEventStream.listen((event) {
+        if (event.devicesRemoved.any((device) => device.isOutput && _personal.contains(device.type))) disconnected();
+      }),
+      session.interruptionEventStream.listen((event) {
+        // Taken for good is another app playing something, which these sounds can go under.
+        if (event.type != AudioInterruptionType.pause) return;
+        if (event.begin) {
+          unawaited(_player.pause());
+        } else if (isOn &&
+            (!_settings.followMusic || GetIt.instance<MusicPlayerBackgroundTask>().playbackState.value.playing)) {
+          unawaited(_player.play());
+        }
+      }),
+    ]);
   }
 
   /// In follow mode the sound pauses and resumes with the music.

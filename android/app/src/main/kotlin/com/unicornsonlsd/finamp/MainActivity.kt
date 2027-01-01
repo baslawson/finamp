@@ -42,6 +42,11 @@ class MainActivity : AudioServiceActivity() {
     private var pendingVoiceSearch: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (savedInstanceState != null) {
+            // Android ended the app and brings it back with what it was first opened with, like the alarm of this
+            // morning or a shortcut. That has been done already.
+            intent = Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
+        }
         updateIntent(intent)
         super.onCreate(savedInstanceState)
 
@@ -143,7 +148,18 @@ class MainActivity : AudioServiceActivity() {
                     ),
                 )
                 "snooze" -> result.success(MusicAlarm.snooze(this, call.argument<Int>("minutes") ?: 10))
+                "snoozedUntil" -> result.success(MusicAlarm.snoozedUntil(this))
+                "cancelSnooze" -> {
+                    MusicAlarm.cancelSnooze(this)
+                    result.success(null)
+                }
+                "playSound" -> result.success(MusicAlarm.playSound(applicationContext))
+                "stopSound" -> {
+                    MusicAlarm.stopSound()
+                    result.success(null)
+                }
                 "finish" -> {
+                    MusicAlarm.stopSound()
                     // The alarm is dealt with, so stop showing over the lock screen.
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                         setShowWhenLocked(false)

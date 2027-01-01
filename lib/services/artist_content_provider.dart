@@ -118,33 +118,35 @@ Future<(List<BaseItemDto>, CuratedItemSelectionType, Set<CuratedItemSelectionTyp
     }
   }
 
-  var result = await fetchItems(currentSelectionType);
-  var filteredResult = filterResult(result, currentSelectionType);
+  return retryOnceConnected(ref, () async {
+    var result = await fetchItems(currentSelectionType);
+    var filteredResult = filterResult(result, currentSelectionType);
 
-  while (autoSwitchItemCurationTypeEnabled &&
-      filteredResult.isEmpty &&
-      (currentSelectionType == CuratedItemSelectionType.favorites ||
-          currentSelectionType == CuratedItemSelectionType.mostPlayed ||
-          currentSelectionType == CuratedItemSelectionType.recentlyPlayed)) {
-    // Add the currentSelectionType to a Set of disabled types
-    disabledFilters.add(currentSelectionType);
-    // Get next fallback
-    CuratedItemSelectionType newSelectionType = getFallbackFilterOption(
-      isOffline: isOffline,
-      currentType: currentSelectionType,
-      filterListFor: BaseItemDtoType.track,
-      customFilterOrder: artistCuratedItemSectionFilterOrder,
-      disabledFilters: disabledFilters,
-    );
-    // Break if we are cycling without new options
-    if (newSelectionType == currentSelectionType) break;
-    // Call fetchItems again with the newSelectionType
-    currentSelectionType = newSelectionType;
-    result = await fetchItems(currentSelectionType);
-    filteredResult = filterResult(result, currentSelectionType);
-  }
+    while (autoSwitchItemCurationTypeEnabled &&
+        filteredResult.isEmpty &&
+        (currentSelectionType == CuratedItemSelectionType.favorites ||
+            currentSelectionType == CuratedItemSelectionType.mostPlayed ||
+            currentSelectionType == CuratedItemSelectionType.recentlyPlayed)) {
+      // Add the currentSelectionType to a Set of disabled types
+      disabledFilters.add(currentSelectionType);
+      // Get next fallback
+      CuratedItemSelectionType newSelectionType = getFallbackFilterOption(
+        isOffline: isOffline,
+        currentType: currentSelectionType,
+        filterListFor: BaseItemDtoType.track,
+        customFilterOrder: artistCuratedItemSectionFilterOrder,
+        disabledFilters: disabledFilters,
+      );
+      // Break if we are cycling without new options
+      if (newSelectionType == currentSelectionType) break;
+      // Call fetchItems again with the newSelectionType
+      currentSelectionType = newSelectionType;
+      result = await fetchItems(currentSelectionType);
+      filteredResult = filterResult(result, currentSelectionType);
+    }
 
-  return (filteredResult, currentSelectionType, disabledFilters);
+    return (filteredResult, currentSelectionType, disabledFilters);
+  });
 }
 
 // Get Albums where the artist is an album artist

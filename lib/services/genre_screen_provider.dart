@@ -11,6 +11,7 @@ import 'downloads_service.dart';
 import 'finamp_settings_helper.dart';
 import 'jellyfin_api_helper.dart';
 import 'music_screen_provider.dart';
+import 'self_repair.dart';
 
 part 'genre_screen_provider.g.dart';
 
@@ -74,33 +75,35 @@ Future<(List<BaseItemDto>, int, CuratedItemSelectionType, Set<CuratedItemSelecti
     }
   }
 
-  var result = await fetchItems(currentSelectionType);
-  var filteredResult = filterResult(result.$1, currentSelectionType);
+  return retryOnceConnected(ref, () async {
+    var result = await fetchItems(currentSelectionType);
+    var filteredResult = filterResult(result.$1, currentSelectionType);
 
-  while (autoSwitchItemCurationTypeEnabled &&
-      filteredResult.isEmpty &&
-      (currentSelectionType == CuratedItemSelectionType.favorites ||
-          currentSelectionType == CuratedItemSelectionType.mostPlayed ||
-          currentSelectionType == CuratedItemSelectionType.recentlyPlayed)) {
-    // Add the currentSelectionType to a Set of disabled types
-    disabledFilters.add(currentSelectionType);
-    // Get next Fallback
-    CuratedItemSelectionType newSelectionType = getFallbackFilterOption(
-      isOffline: isOffline,
-      currentType: currentSelectionType,
-      filterListFor: baseItemType,
-      customFilterOrder: genreCuratedItemSectionFilterOrder,
-      disabledFilters: disabledFilters,
-    );
-    // Break if we are cycling without new options
-    if (newSelectionType == currentSelectionType) break;
-    // Call fetchItems again with the newSelectionType
-    currentSelectionType = newSelectionType;
-    result = await fetchItems(currentSelectionType);
-    filteredResult = filterResult(result.$1, currentSelectionType);
-  }
+    while (autoSwitchItemCurationTypeEnabled &&
+        filteredResult.isEmpty &&
+        (currentSelectionType == CuratedItemSelectionType.favorites ||
+            currentSelectionType == CuratedItemSelectionType.mostPlayed ||
+            currentSelectionType == CuratedItemSelectionType.recentlyPlayed)) {
+      // Add the currentSelectionType to a Set of disabled types
+      disabledFilters.add(currentSelectionType);
+      // Get next Fallback
+      CuratedItemSelectionType newSelectionType = getFallbackFilterOption(
+        isOffline: isOffline,
+        currentType: currentSelectionType,
+        filterListFor: baseItemType,
+        customFilterOrder: genreCuratedItemSectionFilterOrder,
+        disabledFilters: disabledFilters,
+      );
+      // Break if we are cycling without new options
+      if (newSelectionType == currentSelectionType) break;
+      // Call fetchItems again with the newSelectionType
+      currentSelectionType = newSelectionType;
+      result = await fetchItems(currentSelectionType);
+      filteredResult = filterResult(result.$1, currentSelectionType);
+    }
 
-  return (filteredResult, result.$2, currentSelectionType, disabledFilters);
+    return (filteredResult, result.$2, currentSelectionType, disabledFilters);
+  });
 }
 
 Future<(List<BaseItemDto>, int)> getCuratedItemsOnline({

@@ -92,6 +92,7 @@ class Device {
   bool disposed = false, emptied = false;
   int state = 0, index = 0, position = 0, generation = 0;
   String? error;
+  double volume = 1;
 
   void emit() {
     if (disposed) return;
@@ -153,6 +154,7 @@ class Device {
       emit();
       return {'duration': const Duration(minutes: 4).inMicroseconds};
     }
+    if (call.method == 'setVolume') volume = args['volume']! as double;
     if (call.method == 'seek' && state > 1) {
       index = args['index'] as int? ?? index;
       position = (args['position'] as int? ?? 0) ~/ 1000;

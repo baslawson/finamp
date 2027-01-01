@@ -28,18 +28,22 @@ class _AlarmScreenState extends State<AlarmScreen> with WidgetsBindingObserver {
   DateTime? _next;
   bool _notificationsAllowed = true;
   bool _fullScreenAllowed = true;
+  DateTime? _snoozedUntil;
+  late final StreamSubscription<void> _snoozes;
   final _prompt = TextEditingController();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _snoozes = AlarmService.snoozeChanges.listen((_) => unawaited(_checkSnooze()));
     _load();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(_snoozes.cancel());
     _prompt.dispose();
     super.dispose();
   }
@@ -47,7 +51,14 @@ class _AlarmScreenState extends State<AlarmScreen> with WidgetsBindingObserver {
   // Permissions may have been changed in Android's settings.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_checkPermissions());
+    if (state != AppLifecycleState.resumed) return;
+    unawaited(_checkPermissions());
+    unawaited(_checkSnooze());
+  }
+
+  Future<void> _checkSnooze() async {
+    final until = await AlarmService.snoozedUntil();
+    if (mounted) setState(() => _snoozedUntil = until);
   }
 
   Future<void> _load() async {
@@ -61,6 +72,7 @@ class _AlarmScreenState extends State<AlarmScreen> with WidgetsBindingObserver {
       _music = music;
     });
     if (time.enabled) _next = await AlarmService.saveTime(time);
+    _snoozedUntil = await AlarmService.snoozedUntil();
     if (mounted) setState(() {});
   }
 
@@ -82,8 +94,13 @@ class _AlarmScreenState extends State<AlarmScreen> with WidgetsBindingObserver {
       await _checkPermissions();
     }
     final next = await AlarmService.saveTime(time);
+    // Switching it off ends the snooze too.
+    final snoozedUntil = await AlarmService.snoozedUntil();
     if (!mounted) return;
-    setState(() => _next = next);
+    setState(() {
+      _next = next;
+      _snoozedUntil = snoozedUntil;
+    });
     if (next != null) {
       GlobalSnackbar.message((context) => context.l10n.alarmSetFor(_untilText(context, next)));
     }
@@ -190,6 +207,21 @@ class _AlarmScreenState extends State<AlarmScreen> with WidgetsBindingObserver {
             time.enabled && _next != null ? _untilText(context, _next!) : context.l10n.alarmOff,
             style: textTheme.bodyMedium,
           ),
+          if (_snoozedUntil case final until?)
+            Card(
+              margin: const EdgeInsets.only(top: 12),
+              child: ListTile(
+                leading: const Icon(TablerIcons.zzz),
+                title: Text(context.l10n.alarmSnoozedUntil(TimeOfDay.fromDateTime(until).format(context))),
+                trailing: TextButton(
+                  onPressed: () async {
+                    await AlarmService.cancelSnooze();
+                    if (mounted) setState(() => _snoozedUntil = null);
+                  },
+                  child: Text(MaterialLocalizations.of(context).cancelButtonLabel),
+                ),
+              ),
+            ),
           const SizedBox(height: 12),
           Wrap(
             spacing: 6,
@@ -288,7 +320,7 @@ class _AlarmScreenState extends State<AlarmScreen> with WidgetsBindingObserver {
                 hintText: context.l10n.alarmAiDjHint,
                 border: const OutlineInputBorder(),
               ),
-              onChanged: (prompt) => unawaited(AlarmService.saveMusic(withMusic(aiPrompt: prompt))),
+              onChanged: (prompt) => unawaited(_saveMusic(withMusic(aiPrompt: prompt))),
             ),
           const SizedBox(height: 16),
           Text(context.l10n.alarmFadeIn(music.fadeMinutes), style: textTheme.titleMedium),

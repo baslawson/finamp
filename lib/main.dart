@@ -115,6 +115,7 @@ import 'package:finamp/services/ios_helpers.dart';
 import 'package:finamp/services/item_by_id_provider.dart';
 import 'package:finamp/services/item_helper.dart';
 import 'package:finamp/services/keep_screen_on_helper.dart';
+import 'package:finamp/services/listening_log_service.dart';
 import 'package:finamp/services/music_providers.dart';
 import 'package:finamp/services/network_manager.dart';
 import 'package:finamp/services/offline_listen_helper.dart';
@@ -586,8 +587,9 @@ Future<void> _setupPlaybackServices() async {
   _optionalStartup.add('stats widget', StatsWidgetService.refresh);
   unawaited(DjVoiceService.initialize());
   unawaited(CarModeService.initialize());
-  unawaited(ScrobbleService.flush());
   unawaited(MissedPlaysService.send());
+  // Sending waits for the log, not the other way around: on a bad connection it can take long.
+  unawaited(ListeningLogService.logKept().then((_) => ScrobbleService.flush()));
   unawaited(Future<void>.delayed(const Duration(seconds: 30), _checkNewReleases));
   unawaited(RollingReserveService.initialize());
   unawaited(GenreEqService.initialize());

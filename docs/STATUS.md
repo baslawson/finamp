@@ -1,4 +1,4 @@
-# Finamp+ status (started 2026-11-09, last updated 2026-12-31)
+# Finamp+ status (started 2026-11-09, last updated 2027-01-01)
 
 Working notes for this fork. This repository is public: no server addresses, account IDs, keys or log contents here.
 
@@ -13,7 +13,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 - **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.113). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,067 tests on 2026-12-31). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,151 tests on 2027-01-01). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -38,6 +38,23 @@ Not done yet:
 - Tugtainer's settings haven't been checked. They're in its main instance, which needs a login. Since 7 November its agent has only listed containers and inspected images, never updated one. With Jellyfin pinned, this only matters for the other containers.
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
+
+## 1.6.114: the alarm, and fixes for a bad connection (2027-01-01)
+
+Fixes only, no analyzer update needed.
+
+1. **Alarm** (`alarm_service.dart`, `MusicAlarm.kt`): without a connection it was silent. Each way of waking up now has to be heard within a time limit: the server (15 s, an AI DJ mix 1 minute), then the downloads, then the last queue, and otherwise the phone's own alarm sound. An answer that comes too late no longer replaces or pauses other music. `MainActivity` drops the intent it was first opened with when Android recreates it, as that rang the alarm again. Switching the alarm off cancels its snooze; the alarm page shows a snooze, with Cancel, and it survives a restart of the phone.
+2. **Starting music:** a song tapped in Android Auto plays with similar songs after it. Radio stays on when a song in a list is tapped. Running mode ends when another queue plays, or after a minute without a song. The rest of a "Top songs" row is added when the page is left early.
+3. **Listening history:** the song that plays is kept in `listening_log_current.json` every half minute, when it pauses, and once it counts as a scrobble. It's logged at the next start if the app was closed before another song started.
+4. **Smart playlists, On this day, genres:** rules on play counts go on asking the server until enough songs match. On this day isn't kept for the day when a service couldn't be reached, and leaves out other accounts' listens. Genres from after "Tidy genres" can be picked.
+5. **Bad connection:** artist and genre pages and searches load by themselves once connected; a search says it couldn't connect. Quick Connect goes on after a short loss.
+6. **Sleep sounds** stop when earbuds disconnect (or pause, when they follow the music) and pause during a call.
+
+Left as they are:
+- While the phone is in use, Android may show the alarm as a notification only, and it's silent until tapped. Sound would have to come from a service of its own.
+- Sleep sounds don't ask Android for the sound themselves, as that would stop another app's music. So without any music played in Finamp+ before, a call is left to Android.
+- A song cut off by closing the app and played on later counts as two listens.
+- `MusicAlarm.kt` and `MainActivity.kt` have no automatic tests.
 
 ## 1.6.113: radio, sleep timer, downloads and sorting (2026-12-31)
 
@@ -262,6 +279,7 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 
 ## To check next
 
+- **1.6.114 on the phone:** the alarm in airplane mode with downloads (it should play those), and with none (the phone's own alarm sound). Snooze it, and cancel that on the alarm page. Open the app again hours after the alarm: it shouldn't ring. In the car, tap a song in a list. Sleep sounds: disconnect the earbuds. Close the app halfway through a song, open it, and see whether it's in Year in Music.
 - **1.6.113 on the phone:** delete an album while it downloads: nothing of it should come back, and other downloads should go on. Offline, filter on favourites, and turn the order around with "Play count" chosen. Sleep timer on "After current track" with crossfade on: no bit of the next song. Turn the radio off with songs of your own queued.
 - **1.6.112 on two devices:** both on 1.6.112. Play and skip some songs on one: the other's Year in Music and learned skips should show them after both have synced (up to 10 minutes later). Change a setting on one and open the app on the other: it should be there right away, without a restart. Block an artist on each before syncing: both should stay blocked.
 - **1.6.111 on two devices:** turn on Server hub → Sync settings on one, join from the other, and see that both have the same theme and home screen. Change something on one: the other should say so within half a minute while it's open, and have it after "Restart now". Also: connect a Bluetooth device with a sound profile, which shouldn't change the other device.

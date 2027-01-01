@@ -17,7 +17,9 @@ import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/item_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
+import 'package:finamp/services/network_status.dart';
 import 'package:finamp/services/queue_service.dart';
+import 'package:finamp/services/self_repair.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -74,10 +76,11 @@ typedef LibrarySearchRequest = ({String query, LibrarySearchCategory? category})
 
 /// Keeps a search cached for a minute after the screen stops using it, so going
 /// back to a previous query or category shows its results instantly.
-void _keepAliveBriefly(Ref ref) {
+void Function() _keepAliveBriefly(Ref ref) {
   final link = ref.keepAlive();
   final timer = Timer(const Duration(minutes: 1), link.close);
   ref.onDispose(timer.cancel);
+  return link.close;
 }
 
 /// Searches the current library online or in the downloads. The combined view only
@@ -87,27 +90,39 @@ final librarySearchProvider = FutureProvider.autoDispose.family<LibrarySearchRes
   ref,
   request,
 ) async {
-  _keepAliveBriefly(ref);
+  final forget = _keepAliveBriefly(ref);
   final isOffline = ref.watch(finampSettingsProvider.isOffline);
   final artistType = ref.watch(finampSettingsProvider.defaultArtistType);
   final library = GetIt.instance<FinampUserHelper>().currentUser?.currentView;
   final categories = request.category == null ? LibrarySearchCategory.values : [request.category!];
 
+  Object? failure;
+  var answered = 0;
   Future<List<BaseItemDto>> search(LibrarySearchCategory category) async {
     final limit = request.category == null ? category.previewCount + 1 : _resultLimit;
     try {
       final items = isOffline
           ? await _searchOffline(ref, category, request.query, library?.id, artistType, limit)
           : await _searchOnline(category, request.query, library, artistType, limit);
+      answered++;
       return _rankByRelevance(items, request.query);
     } catch (e) {
+      failure = e;
       // One failing category shouldn't hide the results of the others.
       _librarySearchLogger.warning("Searching ${category.name} failed", e);
       return [];
     }
   }
 
-  final results = await Future.wait(categories.map(search));
+  // If none of them worked, that's not the same as finding nothing.
+  final results = await retryOnceConnected(ref, () async {
+    final results = await Future.wait(categories.map(search));
+    if (answered == 0) {
+      forget();
+      throw failure!;
+    }
+    return results;
+  });
   final byCategory = {for (final (index, category) in categories.indexed) category: results[index]};
   return LibrarySearchResults(byCategory, request.category == null ? _topResult(byCategory, request.query) : null);
 });
@@ -405,6 +420,8 @@ class _LibrarySearchScreenState extends ConsumerState<LibrarySearchScreen> {
           },
           onSubmitted: (value) {
             _updateQuery(value);
+            final request = librarySearchProvider((query: _query, category: _category));
+            if (ref.exists(request) && ref.read(request).hasError) ref.invalidate(request);
             _rememberQuery();
           },
           decoration: InputDecoration(
@@ -497,7 +514,17 @@ class _LibrarySearchScreenState extends ConsumerState<LibrarySearchScreen> {
     if (current.hasValue) {
       _previousResults = (request, current.requireValue);
     } else if (current.hasError) {
-      return Center(child: Text(context.l10n.errorLoadingItems));
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            NetworkStatus.isNetworkFailure(current.error)
+                ? context.l10n.connectionFailed
+                : context.l10n.errorLoadingItems,
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
     }
     final shown = _previousResults;
     if (shown == null) {

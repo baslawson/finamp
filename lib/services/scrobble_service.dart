@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -110,16 +111,25 @@ class ScrobbleService {
 
   /// Whether a listen counts as a scrobble: half the track or four minutes, for tracks over 30 seconds.
   static bool qualifies(Duration listened, Duration? length) {
-    if (length == null) return listened >= const Duration(minutes: 4);
-    if (length <= const Duration(seconds: 30)) return false;
-    final needed = length ~/ 2 < const Duration(minutes: 4) ? length ~/ 2 : const Duration(minutes: 4);
-    return listened >= needed;
+    final needed = neededOf(length);
+    return needed != null && listened >= needed;
   }
 
-  /// Queues [entry] for each connected service and tries to send it.
-  static void onListen(ListenEntry entry, Duration? length) {
+  /// How much of a track of [length] makes it count, or null when it never does.
+  static Duration? neededOf(Duration? length) {
+    const most = Duration(minutes: 4);
+    if (length == null) return most;
+    if (length <= const Duration(seconds: 30)) return null;
+    return length ~/ 2 < most ? length ~/ 2 : most;
+  }
+
+  /// Queues [entry] for each connected service and tries to send it. Done once it's queued.
+  static Future<void> onListen(ListenEntry entry, Duration? length) {
     final artist = entry.artist;
-    if (artist == null || entry.track.isEmpty || !qualifies(entry.listened, length)) return;
+    if (artist == null || entry.track.isEmpty || !qualifies(entry.listened, length)) {
+      return Future.value();
+    }
+    final queued = Completer<void>();
     _pending = _pending.then((_) async {
       try {
         final settings = await loadSettings();
@@ -138,11 +148,15 @@ class ScrobbleService {
           mode: FileMode.append,
           flush: true,
         );
+        queued.complete();
         await _flush();
       } catch (e) {
         _logger.warning("Failed to queue scrobble of '${entry.track}'", e);
+      } finally {
+        if (!queued.isCompleted) queued.complete();
       }
     });
+    return queued.future;
   }
 
   /// Sends queued listens, e.g. after the app was offline.

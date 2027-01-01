@@ -557,7 +557,8 @@ class AndroidAutoHelper {
       return;
     }
 
-    if (itemId.parentType == MediaItemParentType.instantMix) {
+    // A song on its own, as in a list of songs or found by searching.
+    if (itemId.contentType == ContentType.tracks && itemId.itemId != null) {
       if (FinampSettingsHelper.finampSettings.isOffline) {
         List<DownloadStub> offlineItems;
         // If we're on the tracks tab, just get all of the downloaded items

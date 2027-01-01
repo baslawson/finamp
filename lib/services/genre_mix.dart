@@ -9,6 +9,7 @@ import 'package:finamp/services/ai_dj_service.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/radio_preferences.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:get_it/get_it.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -129,19 +130,33 @@ class GenreMix {
 /// A genre to pick: one of the library's genre tags, or an AI tidied group of tags, with the tag names.
 typedef GenreChoice = ({String name, List<BaseItemId> ids, Set<String> tags});
 
+/// The tidied [groups] as genres to pick from, with those of [genres] that came after tidying under their own name.
+@visibleForTesting
+List<GenreChoice> tidiedChoices(List<GenreGroup> groups, List<BaseItemDto> genres) {
+  final nameById = {for (final genre in genres) genre.id: genre.name};
+  final ids = {
+    for (final group in groups) group.name: [...group.genreIds],
+  };
+  final grouped = {for (final group in groups) ...group.genreIds};
+  final names = {for (final group in groups) group.name.toLowerCase(): group.name};
+  for (final genre in genres) {
+    final name = genre.name?.trim() ?? "";
+    if (name.isEmpty || grouped.contains(genre.id)) continue;
+    (ids[names.putIfAbsent(name.toLowerCase(), () => name)] ??= []).add(genre.id);
+  }
+  final sorted = ids.entries.toList()..sort((a, b) => a.key.toLowerCase().compareTo(b.key.toLowerCase()));
+  return [
+    for (final MapEntry(key: name, value: ids) in sorted)
+      (name: name, ids: ids, tags: {for (final id in ids) ?nameById[id], name}),
+  ];
+}
+
 /// The genres to pick from, the tidied ones if the AI grouped them.
 Future<({List<GenreChoice> choices, bool tidied})> loadGenreChoices() async {
   final groups = await AiDjService.loadGenreGroups();
   final genres = await AiDjService.loadGenres();
   if (groups != null) {
-    final nameById = {for (final genre in genres) genre.id: genre.name};
-    return (
-      choices: [
-        for (final group in groups)
-          (name: group.name, ids: group.genreIds, tags: {for (final id in group.genreIds) ?nameById[id], group.name}),
-      ],
-      tidied: true,
-    );
+    return (choices: tidiedChoices(groups, genres), tidied: true);
   }
   return (
     choices: [

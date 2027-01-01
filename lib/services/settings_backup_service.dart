@@ -160,6 +160,7 @@ class SettingsBackupService {
     "autoeq_index.md": "downloaded again when needed",
     "karaoke": "songs",
     "liner_notes": "a cache",
+    "listening_log_current.json": "the song playing on this phone, which is logged here",
     "lyrics_translations": "a cache",
     "missed_plays.jsonl": "plays still to be sent, which two phones would send twice",
     "new_releases.json": "a cache",

@@ -119,7 +119,13 @@ class TrackListTile extends ConsumerWidget {
 
     // We lazyload more tracks here if the user starts a queue from one of the top tracks sections
     // because for performance-reasons, we first only fetch the data for the 5 tracks we really need
-    Future<void> lazyAddMoreTracks(PlayableSlice slice, String queueId) async {
+    // The listener can have left the page by then, so nothing of it is used: the songs are added all the same.
+    Future<void> lazyAddMoreTracks(
+      PlayableSlice slice,
+      String queueId, {
+      required ProviderContainer container,
+      required String placeholderSource,
+    }) async {
       if (parentItem == null || selectedFilter == null) return;
 
       final baseItemType = BaseItemDtoType.fromItem(parentItem!);
@@ -130,24 +136,28 @@ class TrackListTile extends ConsumerWidget {
 
       // Load track data
       if (baseItemType == BaseItemDtoType.artist) {
-        allTracks = await ref.read(
-          getArtistTracksProvider(
-            artist: parentItem!,
-            libraryFilter: library?.id,
-            genreFilter: genreFilter?.id,
-            onlyFavorites: selectedFilter == CuratedItemSelectionType.favorites,
-          ).future,
+        final tracks = getArtistTracksProvider(
+          artist: parentItem!,
+          libraryFilter: library?.id,
+          genreFilter: genreFilter?.id,
+          onlyFavorites: selectedFilter == CuratedItemSelectionType.favorites,
         );
+        final loading = container.listen(tracks.future, (_, _) {});
+        try {
+          allTracks = await loading.read();
+        } finally {
+          loading.close();
+        }
       } else if (baseItemType == BaseItemDtoType.genre) {
-        final bool isOffline = ref.read(finampSettingsProvider.isOffline);
+        final bool isOffline = container.read(finampSettingsProvider.isOffline);
 
         if (isOffline) {
           final downloadsService = GetIt.instance<DownloadsService>();
           final List<DownloadStub> fetchedItems = await downloadsService.getAllTracks(
             viewFilter: library?.id,
-            nullableViewFilters: ref.read(finampSettingsProvider.showDownloadsWithUnknownLibrary),
+            nullableViewFilters: container.read(finampSettingsProvider.showDownloadsWithUnknownLibrary),
             onlyFavorites: (selectedFilter == CuratedItemSelectionType.favorites)
-                ? ref.read(finampSettingsProvider.trackOfflineFavorites)
+                ? container.read(finampSettingsProvider.trackOfflineFavorites)
                 : false,
             genreFilter: parentItem?.id,
           );
@@ -168,9 +178,6 @@ class TrackListTile extends ConsumerWidget {
       } else {
         return;
       }
-
-      if (!context.mounted) return;
-      final placeholderSource = AppLocalizations.of(context)!.placeholderSource;
 
       // Build a fast lookup set of already-present track IDs
       final resolved = await slice.resolve();
@@ -202,6 +209,8 @@ class TrackListTile extends ConsumerWidget {
       final queueService = GetIt.instance<QueueService>();
 
       if (!playable) return;
+      final container = ProviderScope.containerOf(context, listen: false);
+      final placeholderSource = AppLocalizations.of(context)!.placeholderSource;
 
       if (parentPlayable case InstantMix mix) {
         // TODO we should be handling this via slices
@@ -234,8 +243,8 @@ class TrackListTile extends ConsumerWidget {
       }
 
       // Listened to rather than watched, which would rebuild the tile on every change, but not just read, so the
-      // slice isn't thrown away while it loads.
-      final sliceSubscription = ref.listenManual(
+      // slice isn't thrown away while it loads, also when the page is left.
+      final sliceSubscription = container.listen(
         getPlayableSliceProvider(item: sourcedParent, startingOffset: index!, chosen: item.id).future,
         (_, _) {},
       );
@@ -247,19 +256,35 @@ class TrackListTile extends ConsumerWidget {
       }
 
       // avoid radio eagerly adding new tracks from cache (or requesting new tracks) before lazy loading of additional tracks completes
-      final previousRadioState = FinampSettingsHelper.finampSettings.radioEnabled;
+      final radioWasOn = FinampSettingsHelper.finampSettings.radioEnabled;
       FinampSetters.setRadioEnabled(false);
       invalidateRadioCache();
+      void radioOnAgain() {
+        if (!radioWasOn) return;
+        FinampSetters.setRadioEnabled(true);
+        // The player doesn't loop with the radio on.
+        queueService.loopMode = queueService.loopMode;
+      }
 
-      // start linear playback of album from the given index
-      await queueService.startSlicePlayback(slice, tapped: true);
+      try {
+        // start linear playback of album from the given index
+        await queueService.startSlicePlayback(slice, tapped: true);
+      } catch (_) {
+        radioOnAgain();
+        rethrow;
+      }
 
       if (lazyAddMoreTracksToQueue) {
         unawaited(
-          lazyAddMoreTracks(slice, queueService.getQueue().id).whenComplete(() {
-            FinampSetters.setRadioEnabled(previousRadioState);
-          }),
+          lazyAddMoreTracks(
+            slice,
+            queueService.getQueue().id,
+            container: container,
+            placeholderSource: placeholderSource,
+          ).catchError(GlobalSnackbar.actionFailed).whenComplete(radioOnAgain),
         );
+      } else {
+        radioOnAgain();
       }
     }
 

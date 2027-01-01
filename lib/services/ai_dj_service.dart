@@ -50,7 +50,13 @@ class AiDjService {
   /// Creates a mix for [request] (a mood, moment or description) and starts playing it.
   /// Returns the name the AI gave the mix. With [harmonic] mixing (the Ai DJ menu's switch when not given), songs are
   /// ordered so each flows into the next in key and tempo, inside the energy shape when the AI chose one.
-  static Future<String> playMix(String request, {required int trackCount, bool? harmonic}) async {
+  /// [wanted] is asked once the mix is ready, which can take minutes: if it's not any more, nothing is played.
+  static Future<String> playMix(
+    String request, {
+    required int trackCount,
+    bool? harmonic,
+    bool Function()? wanted,
+  }) async {
     harmonic ??= await HarmonicMixing.menuEnabled(HarmonicMixingMenu.aiDj) && await AnalyzerService.isConfigured();
     final library = GetIt.instance<FinampUserHelper>().currentUser!.currentView!;
     final catalog = await _loadCatalog(library);
@@ -176,22 +182,25 @@ ${lines.join("\n")}''';
       "${harmonic ? ", harmonic mixing" : ""} "
       "($measured of ${detailed.length} measured)",
     );
+    // Along the energy shape when there is one; otherwise, with harmonic mixing or DJ transitions on, so keys and
+    // tempos flow; otherwise in the AI's order. An explicit artist request may repeat that artist; other mixes need
+    // spacing.
+    final items = shaped != null
+        ? (artistsRequested ? shaped : DjTransitionService.spreadArtistsFreely(shaped))
+        : harmonic || await DjTransitionService.isEnabled()
+        ? await DjTransitionService.smoothOrder(
+            detailed,
+            allowArtistRepeats: artistsRequested,
+            // Harmonic mixes follow the harmonic strength; DJ transitions alone always take the best next song.
+            strength: harmonic ? strength : null,
+          )
+        : artistsRequested
+        ? detailed
+        : DjTransitionService.spreadArtistsFreely(detailed);
+    // Ordering can take a while too.
+    if (!(wanted?.call() ?? true)) return mixName;
     await GetIt.instance<QueueService>().startPlayback(
-      // Along the energy shape when there is one; otherwise, with harmonic mixing or DJ transitions on, so keys and
-      // tempos flow; otherwise in the AI's order. An explicit artist request may repeat that artist; other mixes need
-      // spacing.
-      items: shaped != null
-          ? (artistsRequested ? shaped : DjTransitionService.spreadArtistsFreely(shaped))
-          : harmonic || await DjTransitionService.isEnabled()
-          ? await DjTransitionService.smoothOrder(
-              detailed,
-              allowArtistRepeats: artistsRequested,
-              // Harmonic mixes follow the harmonic strength; DJ transitions alone always take the best next song.
-              strength: harmonic ? strength : null,
-            )
-          : artistsRequested
-          ? detailed
-          : DjTransitionService.spreadArtistsFreely(detailed),
+      items: items,
       source: QueueItemSource.rawId(
         type: QueueItemSourceType.unknown,
         name: QueueItemSourceName(

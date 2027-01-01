@@ -12,7 +12,6 @@ import 'package:finamp/services/radio_preferences.dart';
 import 'package:finamp/services/safe_file.dart';
 import 'package:finamp/services/skip_service.dart';
 import 'package:finamp/services/stats_widget_service.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:logging/logging.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -110,8 +109,22 @@ class ListeningLogService {
         ),
       );
     }
-    if (played < minimumListen) return;
-    final entry = ListenEntry(
+    final entry = _entryOf(historyItem, played);
+    if (entry == null) {
+      // At a higher speed enough of it can have been heard to keep, in less time than it takes to count.
+      _pending = _pending.then((_) => _forgetKept()).catchError((Object _) {});
+      return;
+    }
+    unawaited(ScrobbleService.onListen(entry, total));
+    _append(entry);
+  }
+
+  /// What's logged of [historyItem] once [played] of it was heard, or null when that's too short.
+  static ListenEntry? _entryOf(FinampHistoryItem historyItem, Duration played) {
+    if (played < minimumListen) return null;
+    final base = historyItem.item.baseItem;
+    final total = base.runTimeTicksDuration();
+    return ListenEntry(
       time: historyItem.startTime,
       // Wall time includes pauses, so never count more than the track length.
       listened: total != null && played > total ? total : played,
@@ -122,17 +135,93 @@ class ListeningLogService {
       albumId: base.albumId?.raw,
       album: base.album,
       genres: base.genres ?? const [],
-      excludedFromLearning: excluded,
+      excludedFromLearning: ListeningSession.excluded(historyItem),
       account: shortFor(account()),
     );
-    ScrobbleService.onListen(entry, total);
+  }
+
+  static Future<File> get _currentFile async =>
+      File("${(await getApplicationSupportDirectory()).path}/listening_log_current.json");
+
+  /// Keeps the listen that's still going on, [heard] so far: it's logged once another song starts, and the app can be
+  /// closed before that.
+  static void keep(FinampHistoryItem historyItem, Duration heard) {
+    final entry = _entryOf(historyItem, heard);
+    if (entry == null) return;
+    final length = historyItem.item.baseItem.runTimeTicksDuration();
     _pending = _pending.then((_) async {
       try {
-        final file = await _file, line = "${jsonEncode(entry.toJson())}\n";
-        await file.writeAsString(line, mode: FileMode.append, flush: true);
-        changes++;
-        await _appendLoaded(file, entry, utf8.encode(line).length);
-        StatsWidgetService.scheduleRefresh();
+        await SafeFile.write(
+          await _currentFile,
+          jsonEncode({"listen": entry.toJson(), if (length != null) "length": length.inMilliseconds}),
+        );
+      } catch (e) {
+        _logger.warning("Failed to keep the current listen", e);
+      }
+    });
+  }
+
+  /// Logs the listen that was going on when the app was closed, if there was one.
+  static Future<void> logKept() => _pending = _pending.then((_) async {
+    try {
+      final kept = await _currentFile;
+      final listen = await SafeFile.readJson(kept, (json) {
+        final length = json["length"] as int?;
+        return (
+          entry: ListenEntry.fromJson(json["listen"] as Map<String, dynamic>),
+          length: length == null ? null : Duration(milliseconds: length),
+        );
+      });
+      if (listen == null) return;
+      if (await _isLogged(listen.entry)) {
+        await kept.delete();
+        return;
+      }
+      // Queued first, as it's forgotten once logged. If the app is closed in between it's queued again, and the
+      // services take two of the same moment as one.
+      await ScrobbleService.onListen(listen.entry, listen.length);
+      await _write(listen.entry);
+    } catch (e) {
+      _logger.warning("Failed to log the last listen", e);
+    }
+  });
+
+  /// Whether [entry] is among the last ones logged: the app can be closed right between logging it and forgetting
+  /// that it was going on.
+  static Future<bool> _isLogged(ListenEntry entry) async {
+    final file = await _file;
+    if (!await file.exists()) return false;
+    final length = await file.length();
+    final bytes = await file.openRead(length > 65536 ? length - 65536 : 0).expand((part) => part).toList();
+    final key = keyOf(entry.toJson());
+    return const LineSplitter().convert(utf8.decode(bytes, allowMalformed: true)).any((line) {
+      try {
+        return keyOf(jsonDecode(line) as Map<String, dynamic>) == key;
+      } catch (_) {
+        return false;
+      }
+    });
+  }
+
+  /// Adds [entry] to the log, after which it's no longer the current one.
+  static Future<void> _write(ListenEntry entry) async {
+    final file = await _file, line = "${jsonEncode(entry.toJson())}\n";
+    await file.writeAsString(line, mode: FileMode.append, flush: true);
+    changes++;
+    await _appendLoaded(file, entry, utf8.encode(line).length);
+    await _forgetKept();
+    StatsWidgetService.scheduleRefresh();
+  }
+
+  static Future<void> _forgetKept() async {
+    final kept = await _currentFile;
+    if (await kept.exists()) await kept.delete();
+  }
+
+  static void _append(ListenEntry entry) {
+    _pending = _pending.then((_) async {
+      try {
+        await _write(entry);
       } catch (e) {
         _logger.warning("Failed to log listen of '${entry.track}'", e);
       }
@@ -146,7 +235,6 @@ class ListeningLogService {
   static String keyOf(Map<String, dynamic> listen) => "${listen["t"]}:${listen["id"]}";
 
   /// The server and account in use. The log is the whole device's, but listens only go to the same account's others.
-  @visibleForTesting
   static String Function() account = () => RadioPreferencesStore.scope;
   static String shortFor(String account) => account.substring(0, 8);
 

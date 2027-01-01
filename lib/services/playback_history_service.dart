@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:finamp/services/listening_log_service.dart';
@@ -19,6 +20,7 @@ import 'package:window_manager/window_manager.dart';
 import '../models/finamp_models.dart';
 import '../models/jellyfin_models.dart' as jellyfin_models;
 import 'package:finamp/services/played_recently.dart';
+import 'package:finamp/services/scrobble_service.dart';
 import 'finamp_settings_helper.dart';
 import 'finamp_user_helper.dart';
 import 'jellyfin_api_helper.dart';
@@ -72,6 +74,10 @@ class PlaybackHistoryService {
 
   _Play? _play; // the current listen to [_currentTrack]
   Timer? _missedTimer;
+
+  /// How much of the current listen was last kept, in case the app is closed.
+  Duration _keptListen = Duration.zero;
+  Timer? _keepTimer;
 
   FinampQueueItem? _lastReportedTrackStopped; // used to prevent reporting a track as stopped multiple times
 
@@ -441,8 +447,10 @@ class PlaybackHistoryService {
       _speed = speed;
     }
     audible = audible && speed > 0;
+    final stopped = _audible && !audible;
     _audible = audible;
     _notePlaying(audible);
+    if (stopped) _keepListen();
     _scheduleHeard();
   }
 
@@ -450,6 +458,7 @@ class PlaybackHistoryService {
   /// played, not once another starts: a new list started meanwhile, or closing the app, would miss it.
   void _scheduleHeard() {
     _scheduleMissed();
+    _scheduleKeeping();
     _heardTimer?.cancel();
     final track = _currentTrack;
     final since = _playingSince;
@@ -465,6 +474,40 @@ class PlaybackHistoryService {
     final half = total == null || total <= Duration.zero ? PlayedRecently.unknownLength : total ~/ 2;
     final wait = Duration(microseconds: ((half - listened).inMicroseconds / _speed).round());
     _heardTimer = Timer(wait + const Duration(milliseconds: 50), _scheduleHeard);
+  }
+
+  /// Keeps the current listen every half minute, and as soon as it counts for Last.fm and ListenBrainz, so it's still
+  /// logged when the app is closed before another song starts.
+  void _scheduleKeeping() {
+    _keepTimer?.cancel();
+    final track = _currentTrack;
+    if (track == null || _playingSince == null) return;
+    var due = _keptListen + ListeningLogService.minimumListen;
+    final counts = ScrobbleService.neededOf(track.item.baseItem.runTimeTicksDuration());
+    if (counts != null && counts > _keptListen && counts < due && counts >= ListeningLogService.minimumListen) {
+      due = counts;
+    }
+    final left = due - _heardForLog;
+    if (left <= Duration.zero) {
+      _keepListen();
+      return _scheduleKeeping();
+    }
+    final wait = Duration(microseconds: (left.inMicroseconds / min(_speed, 1)).round());
+    _keepTimer = Timer(wait + const Duration(milliseconds: 50), _scheduleKeeping);
+  }
+
+  /// As it's logged: at a higher speed no more than the time it took.
+  Duration get _heardForLog {
+    final heard = _heard, took = DateTime.now().difference(_currentTrack!.startTime);
+    return heard < took ? heard : took;
+  }
+
+  void _keepListen() {
+    final track = _currentTrack;
+    final heard = track == null ? Duration.zero : _heardForLog;
+    if (track == null || heard <= _keptListen || heard < ListeningLogService.minimumListen) return;
+    _keptListen = heard;
+    ListeningLogService.keep(track, heard);
   }
 
   /// Keeps the current listen to send afterwards if the server doesn't have it, as soon as enough was heard: later the
@@ -570,7 +613,7 @@ class PlaybackHistoryService {
     _currentTrack = FinampHistoryItem(item: currentTrack, startTime: DateTime.now());
     _heardBeforeRewind = sameListen ? _heardInAll : Duration.zero;
     if (!sameListen || _play == null) _play = _Play(currentTrack);
-    _listened = Duration.zero;
+    _listened = _keptListen = Duration.zero;
     _playingSince = _audible ? DateTime.now() : null;
     _heardRecorded = false;
     _scheduleHeard();

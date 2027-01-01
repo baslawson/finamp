@@ -18,6 +18,7 @@ import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/song_duplicates.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
@@ -256,6 +257,7 @@ class RunningService {
       order: FinampPlaybackOrder.linear,
     );
     active.add(true);
+    _silentTicks = 0;
 
     final player = GetIt.instance<MusicPlayerBackgroundTask>();
     _trackSubscription = player.mediaItem.map((item) => item?.id).distinct().listen((_) {
@@ -274,8 +276,25 @@ class RunningService {
 
   static int _stepsAtLastTick = 0;
 
+  static int _silentTicks = 0;
+
+  /// A minute without any song.
+  @visibleForTesting
+  static int mostSilentTicks = 20;
+
+  /// Something else plays now, or nothing: the run is over, though the listener didn't say so.
+  static bool _endIfReplaced() {
+    final info = GetIt.instance<QueueService>().getQueue();
+    // While the queue is reloaded there's no song, for long on a slow connection.
+    _silentTicks = info.currentTrack == null ? _silentTicks + 1 : 0;
+    if (_silentTicks < mostSilentTicks && (info.currentTrack == null || info.source.id == sourceId)) return false;
+    _logger.info("Another queue was started, so running mode ends");
+    unawaited(stop());
+    return true;
+  }
+
   static void _tick() {
-    if (_manualPace != null) return;
+    if (_endIfReplaced() || _manualPace != null) return;
     // Standing still at a crossing: keep the last pace rather than slowing the music down.
     final moving = _stepTimes.length != _stepsAtLastTick;
     _stepsAtLastTick = _stepTimes.length;
@@ -301,6 +320,8 @@ class RunningService {
     if (!active.value) return;
     final queue = GetIt.instance<QueueService>();
     final info = queue.getQueue();
+    // Nothing is added to a queue of something else.
+    if (info.currentTrack == null || _endIfReplaced()) return;
     final upcoming = info.nextUp.length + info.queue.length;
     if (!force && upcoming >= 2) return;
     final next = pick(
