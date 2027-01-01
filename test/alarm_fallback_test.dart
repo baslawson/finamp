@@ -1,5 +1,6 @@
 // The alarm always makes a sound: without a connection that's what is downloaded, or else the phone's own alarm sound.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:finamp/models/finamp_models.dart';
@@ -68,6 +69,11 @@ void main() {
   final server = _Server(), downloads = _Downloads();
   late _Queue queues;
   final sounds = <String>[];
+  // Which alarm Android was told about.
+  final times = <int?>[];
+  // Android taking its time to finish one.
+  var finishing = Duration.zero;
+  var musics = <AlarmMusic>[];
 
   setUpAll(() async {
     await setUpEverything();
@@ -79,8 +85,20 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('com.unicornsonlsd.finamp/alarm'),
       (call) async {
-        sounds.add(call.method);
-        return call.method == 'playSound' ? true : null;
+        if (call.method == 'load') {
+          return {
+            'alarms': jsonEncode([for (final (index, music) in musics.indexed) Alarm(id: index + 1, music: music)]),
+          };
+        }
+        final awake = call.arguments is Map && (call.arguments as Map)['awake'] == true;
+        sounds.add([call.method, if (awake) 'awake', if (call.method == 'snooze') call.arguments].join(' '));
+        if (call.method == 'heard' || call.method == 'finish') times.add((call.arguments as Map)['at'] as int?);
+        if (call.method == 'finish') await Future<void>.delayed(finishing);
+        return switch (call.method) {
+          'playSound' => true,
+          'snooze' => 1234,
+          _ => null,
+        };
       },
     );
   });
@@ -93,13 +111,8 @@ void main() {
       ..playlist = [];
     queues.started.clear();
     sounds.clear();
-    await AlarmService.saveMusic((
-      source: AlarmSource.shuffleAll,
-      playlistId: null,
-      playlistName: null,
-      aiPrompt: '',
-      fadeMinutes: 0,
-    ));
+    times.clear();
+    musics = [(source: AlarmSource.shuffleAll, playlistId: null, playlistName: null, aiPrompt: '', fadeMinutes: 0)];
   });
   tearDown(() async {
     await AlarmService.stop();
@@ -115,13 +128,13 @@ void main() {
     expect(queues.started, [
       ['streamed'],
     ]);
-    expect(sounds, isEmpty);
+    expect(sounds, ['waking', 'heard']);
   });
 
   test('without one it plays what is downloaded', () async {
     await AlarmService.wake();
     expect(queues.started.single, unorderedEquals(['one', 'two']));
-    expect(sounds, isEmpty);
+    expect(sounds, ['waking', 'heard']);
   });
 
   test("in offline mode the server isn't asked", () async {
@@ -133,19 +146,14 @@ void main() {
 
   test('favorites and a playlist are preferred when downloaded', () async {
     downloads.favorites = ['favorite'];
-    Future<void> set(AlarmSource source) => AlarmService.saveMusic((
-      source: source,
-      playlistId: 'list',
-      playlistName: 'list',
-      aiPrompt: '',
-      fadeMinutes: 0,
-    ));
-    await set(AlarmSource.favorites);
+    void set(AlarmSource source) =>
+        musics = [(source: source, playlistId: 'list', playlistName: 'list', aiPrompt: '', fadeMinutes: 0)];
+    set(AlarmSource.favorites);
     await AlarmService.wake();
     expect(queues.started.last, ['favorite']);
     downloads.playlist = ['first', 'second'];
     FinampSetters.setIsOffline(true);
-    await set(AlarmSource.playlist);
+    set(AlarmSource.playlist);
     await AlarmService.wake();
     expect(queues.started.last, ['first', 'second']);
     downloads.playlist = [];
@@ -157,17 +165,17 @@ void main() {
     downloads.all = [];
     await AlarmService.wake();
     expect(queues.started, isEmpty);
-    expect(sounds, ['playSound']);
+    expect(sounds, ['waking', 'playSound']);
     await AlarmService.stop();
-    expect(sounds, ['playSound', 'finish']);
+    expect(sounds, ['waking', 'playSound', 'finish']);
   }, timeout: const Timeout(Duration(seconds: 40)));
 
   test("the phone's alarm sound stops once there is music", () async {
     downloads.all = [];
     await AlarmService.wake();
-    expect(sounds, ['playSound']);
+    expect(sounds, ['waking', 'playSound']);
     await load(['late']);
-    expect(sounds, ['playSound', 'stopSound']);
+    expect(sounds, ['waking', 'playSound', 'heard']);
   }, timeout: const Timeout(Duration(seconds: 40)));
 
   test("music from the server that can't be loaded is replaced by what is downloaded", () async {
@@ -179,7 +187,7 @@ void main() {
       ['streamed'],
       unorderedEquals(['one', 'two']),
     ]);
-    expect(sounds, isEmpty);
+    expect(sounds, ['waking', 'heard']);
   }, timeout: const Timeout(Duration(seconds: 50)));
 
   test("what's put on after stopping the alarm isn't paused by it", () async {
@@ -198,13 +206,7 @@ void main() {
 
   test('getting up at once leaves the music at full volume', () async {
     server.answer = () async => [_song('streamed')];
-    await AlarmService.saveMusic((
-      source: AlarmSource.shuffleAll,
-      playlistId: null,
-      playlistName: null,
-      aiPrompt: '',
-      fadeMinutes: 5,
-    ));
+    musics = [(source: AlarmSource.shuffleAll, playlistId: null, playlistName: null, aiPrompt: '', fadeMinutes: 5)];
     final woken = AlarmService.wake();
     await AlarmService.wakeUp();
     await woken;
@@ -222,7 +224,7 @@ void main() {
     slow.complete([_song('late')]);
     await wait(300);
     expect(queues.started, isEmpty);
-    expect(sounds, ['finish']);
+    expect(sounds, ['waking', 'finish']);
     expect(player.playbackState.value.playing, isFalse);
   });
 
@@ -235,4 +237,88 @@ void main() {
     await wait(300);
     expect(queues.started, hasLength(1));
   }, timeout: const Timeout(Duration(seconds: 40)));
+
+  /// What Android calls when the alarm of time [at] was stopped or snoozed from its notification.
+  Future<void> handled(int at) =>
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+        'com.unicornsonlsd.finamp/alarm',
+        const StandardMethodCodec().encodeMethodCall(MethodCall('handled', at)),
+        (_) {},
+      );
+
+  test('every alarm has music of its own', () async {
+    server.answer = () async => fail('asked');
+    FinampSetters.setIsOffline(true);
+    downloads
+      ..favorites = ['favorite']
+      ..playlist = ['first'];
+    musics = [
+      (source: AlarmSource.favorites, playlistId: null, playlistName: null, aiPrompt: '', fadeMinutes: 0),
+      (source: AlarmSource.playlist, playlistId: 'list', playlistName: 'list', aiPrompt: '', fadeMinutes: 0),
+    ];
+    await AlarmService.wake(id: 2);
+    expect(queues.started.last, ['first']);
+    expect(await AlarmService.snooze(), DateTime.fromMillisecondsSinceEpoch(1234));
+    // In this order: whatever goes wrong with the rest, it has to ring again.
+    expect(sounds.sublist(sounds.length - 2), ['snooze 2', 'finish']);
+    await AlarmService.wake(id: 1);
+    expect(queues.started.last, ['favorite']);
+    await AlarmService.wake(id: 7);
+    expect(queues.started.last, ['favorite'], reason: 'one that is gone still wakes up');
+  });
+
+  test('getting up leaves the volume as it is, stopping puts it back', () async {
+    await AlarmService.wake();
+    await AlarmService.wakeUp();
+    expect(sounds.last, 'finish awake');
+    expect(player.playbackState.value.playing, isTrue);
+    await AlarmService.wake();
+    await AlarmService.stop();
+    expect(sounds.last, 'finish');
+  });
+
+  test('stopped from the notification, the music stops too', () async {
+    await AlarmService.wake(at: 5);
+    expect(player.playbackState.value.playing, isTrue);
+    final gone = expectLater(AlarmService.dealtWith, emits(null));
+    await handled(5);
+    await gone;
+    await wait(50);
+    expect(player.playbackState.value.playing, isFalse);
+    expect(sounds.last, 'finish');
+  });
+
+  test("an earlier alarm that was stopped doesn't end this one", () async {
+    final waking = AlarmService.wake(at: 6);
+    await handled(5);
+    await waking;
+    expect(player.playbackState.value.playing, isTrue);
+    expect(sounds.last, 'heard');
+    expect(times, [6]);
+  });
+
+  test("stopping an alarm while the next one starts doesn't end that one", () async {
+    musics = [(source: AlarmSource.shuffleAll, playlistId: null, playlistName: null, aiPrompt: '', fadeMinutes: 5)];
+    await AlarmService.wake(at: 5);
+    finishing = const Duration(milliseconds: 400);
+    addTearDown(() => finishing = Duration.zero);
+    final stopping = AlarmService.stop();
+    final waking = AlarmService.wake(at: 6);
+    await waking;
+    await stopping;
+    await wait(50);
+    expect(native.device!.volume, lessThan(0.1), reason: 'it starts quietly');
+    expect(times, [5, 6], reason: 'the first is heard, and then the second');
+    expect(player.playbackState.value.playing, isTrue);
+    await wait(1100);
+    expect(native.device!.volume, lessThan(0.1), reason: 'still fading in');
+  });
+
+  test("once the listener is up, an alarm stopped elsewhere doesn't pause the music", () async {
+    await AlarmService.wake(at: 5);
+    await AlarmService.wakeUp();
+    await handled(5);
+    await wait(50);
+    expect(player.playbackState.value.playing, isTrue);
+  });
 }

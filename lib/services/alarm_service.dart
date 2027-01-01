@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
@@ -23,13 +24,126 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// What the alarm wakes the user up to.
 enum AlarmSource { favorites, shuffleAll, playlist, aiDj }
 
-/// When the alarm rings. [days] is a bit mask with Monday as bit 0; 0 rings once.
-typedef AlarmTime = ({bool enabled, int hour, int minute, int days});
-
 typedef AlarmMusic = ({AlarmSource source, String? playlistId, String? playlistName, String aiPrompt, int fadeMinutes});
 
-/// Wakes the user with music that fades in. The time is scheduled natively (see MusicAlarm.kt); when it rings,
-/// Android opens finamp://alarm and [ring] starts the music.
+/// One alarm. [days] is a bit mask with Monday as bit 0; 0 rings once.
+@immutable
+class Alarm {
+  const Alarm({
+    this.id = 0,
+    this.enabled = false,
+    this.hour = 7,
+    this.minute = 0,
+    this.days = 0,
+    this.skipDay = 0,
+    this.music,
+  });
+
+  factory Alarm.fromJson(Map<String, dynamic> json) {
+    final music = json["music"] as Map<String, dynamic>?;
+    return Alarm(
+      id: json["id"] as int? ?? 1,
+      enabled: json["enabled"] as bool? ?? false,
+      hour: json["hour"] as int? ?? 7,
+      minute: json["minute"] as int? ?? 0,
+      days: json["days"] as int? ?? 0,
+      skipDay: json["skipDay"] as int? ?? 0,
+      music: music == null
+          ? null
+          : (
+              source: AlarmSource.values.asNameMap()[music["source"]] ?? AlarmSource.favorites,
+              playlistId: music["playlistId"] as String?,
+              playlistName: music["playlistName"] as String?,
+              aiPrompt: music["aiPrompt"] as String? ?? "",
+              fadeMinutes: music["fadeMinutes"] as int? ?? 5,
+            ),
+    );
+  }
+
+  /// 0 for one that hasn't been saved yet.
+  final int id;
+  final bool enabled;
+  final int hour;
+  final int minute;
+  final int days;
+
+  /// The day it doesn't ring, like 20270131.
+  final int skipDay;
+
+  /// Null for the one alarm there was before 1.6.115, until it's changed.
+  final AlarmMusic? music;
+
+  // Another time or other days start afresh, without a day to skip.
+  Alarm copyWith({bool? enabled, int? hour, int? minute, int? days, int? skipDay, AlarmMusic? music}) => Alarm(
+    id: id,
+    enabled: enabled ?? this.enabled,
+    hour: hour ?? this.hour,
+    minute: minute ?? this.minute,
+    days: days ?? this.days,
+    skipDay: skipDay ?? (enabled == null && hour == null && minute == null && days == null ? this.skipDay : 0),
+    music: music ?? this.music,
+  );
+
+  Alarm skipping(DateTime day) => copyWith(skipDay: day.year * 10000 + day.month * 100 + day.day);
+
+  Map<String, dynamic> toJson() => {
+    "id": id,
+    "enabled": enabled,
+    "hour": hour,
+    "minute": minute,
+    "days": days,
+    "skipDay": skipDay,
+    if (music case final music?)
+      "music": {
+        "source": music.source.name,
+        "playlistId": ?music.playlistId,
+        "playlistName": ?music.playlistName,
+        "aiPrompt": music.aiPrompt,
+        "fadeMinutes": music.fadeMinutes,
+      },
+  };
+}
+
+/// All alarms, as Android keeps them (see MusicAlarm.kt).
+class AlarmState {
+  AlarmState(Map<String, dynamic> map)
+    : alarms = [
+        for (final alarm in jsonDecode(map["alarms"] as String? ?? "[]") as List<dynamic>)
+          Alarm.fromJson(alarm as Map<String, dynamic>),
+      ],
+      snoozeMinutes = map["snoozeMinutes"] as int? ?? 10,
+      volume = map["volume"] as int? ?? 50,
+      snoozes = {for (final MapEntry(:key, :value) in _times(map["snoozes"]).entries) key: ?value},
+      _next = _times(map["next"]),
+      _skipped = _times(map["skipped"]);
+
+  final List<Alarm> alarms;
+  final int snoozeMinutes;
+
+  /// How loud the phone's media volume is set when an alarm rings, in percent.
+  final int volume;
+
+  /// When each snoozed alarm rings again, by its id.
+  final Map<int, DateTime> snoozes;
+  final Map<int, DateTime?> _next;
+  final Map<int, DateTime?> _skipped;
+
+  /// When an alarm rings next, or null when it's off.
+  DateTime? next(Alarm alarm) => _next[alarm.id];
+
+  /// When it would have, if that wasn't skipped.
+  DateTime? skipped(Alarm alarm) => _skipped[alarm.id];
+
+  static DateTime? _time(Object? time) => time == null ? null : DateTime.fromMillisecondsSinceEpoch(time as int);
+
+  static Map<int, DateTime?> _times(Object? times) => {
+    for (final MapEntry(:key, :value) in (times as Map<Object?, Object?>? ?? {}).entries) key! as int: _time(value),
+  };
+}
+
+/// Wakes the user with music that fades in. The alarms are kept and scheduled natively (see MusicAlarm.kt); when one
+/// rings, Android opens finamp://alarm and [ring] starts the music. Until that's heard, MusicAlarmService.kt sees to it
+/// that the phone's own alarm sound plays if it takes too long.
 class AlarmService {
   AlarmService._();
 
@@ -40,46 +154,45 @@ class AlarmService {
   static const _playlistNameKey = "alarmPlaylistName";
   static const _promptKey = "alarmAiPrompt";
   static const _fadeKey = "alarmFadeMinutes";
-  static const snoozeMinutes = 10;
 
   static Timer? _fadeTimer;
 
   static bool get supported => Platform.isAndroid;
 
-  static Future<AlarmTime> loadTime() async {
-    final map = await _channel.invokeMapMethod<String, dynamic>("get") ?? {};
-    return (
-      enabled: map["enabled"] as bool? ?? false,
-      hour: map["hour"] as int? ?? 7,
-      minute: map["minute"] as int? ?? 0,
-      days: map["days"] as int? ?? 0,
-    );
+  static Future<AlarmState> _state(String method, [Object? argument]) async =>
+      AlarmState(await _channel.invokeMapMethod<String, dynamic>(method, argument) ?? {});
+
+  static Future<AlarmState> load() => _state("load");
+
+  /// Saves one alarm and schedules it. A new one is added as the last.
+  static Future<AlarmState> save(Alarm alarm, {bool wasEnabled = false}) async =>
+      _keepForOlder(await _state("save", {"alarm": jsonEncode(alarm), "wasEnabled": wasEnabled}));
+
+  static Future<AlarmState> delete(int id) async => _keepForOlder(await _state("delete", id));
+
+  static Future<void>? _changing;
+
+  /// Changes alarm [id] as it is now: Android turns a one-time alarm off once it has rung, whatever a page still shows.
+  static Future<AlarmState> change(int id, Alarm Function(Alarm alarm) change) async {
+    final before = _changing;
+    final done = Completer<void>();
+    _changing = done.future;
+    try {
+      // One after the other, or the second wouldn't know of the first.
+      if (before != null) await before;
+      final state = await load();
+      final alarm = state.alarms.where((alarm) => alarm.id == id).firstOrNull;
+      return alarm == null ? state : await save(change(alarm), wasEnabled: alarm.enabled);
+    } finally {
+      done.complete();
+      if (identical(_changing, done.future)) _changing = null;
+    }
   }
 
-  /// Saves and schedules the alarm. Returns when it rings next, or null when it's off.
-  static Future<DateTime?> saveTime(AlarmTime time) async {
-    final next = await _channel.invokeMethod<int>("save", {
-      "enabled": time.enabled,
-      "hour": time.hour,
-      "minute": time.minute,
-      "days": time.days,
-    });
-    return next == null ? null : DateTime.fromMillisecondsSinceEpoch(next);
-  }
-
-  static Future<AlarmMusic> loadMusic() async {
-    final prefs = SharedPreferencesAsync();
-    final source = await prefs.getString(_sourceKey);
-    return (
-      source: AlarmSource.values.where((value) => value.name == source).firstOrNull ?? AlarmSource.favorites,
-      playlistId: await prefs.getString(_playlistIdKey),
-      playlistName: await prefs.getString(_playlistNameKey),
-      aiPrompt: await prefs.getString(_promptKey) ?? "",
-      fadeMinutes: await prefs.getInt(_fadeKey) ?? 5,
-    );
-  }
-
-  static Future<void> saveMusic(AlarmMusic music) async {
+  /// Versions before 1.6.115 know one alarm, whose music is among the app's preferences. A backup has both.
+  static Future<AlarmState> _keepForOlder(AlarmState state) async {
+    final music = state.alarms.firstOrNull?.music;
+    if (music == null) return state;
     final prefs = SharedPreferencesAsync();
     await prefs.setString(_sourceKey, music.source.name);
     if (music.playlistId == null) {
@@ -91,6 +204,26 @@ class AlarmService {
     }
     await prefs.setString(_promptKey, music.aiPrompt);
     await prefs.setInt(_fadeKey, music.fadeMinutes);
+    return state;
+  }
+
+  static Future<void> saveOptions({int? snoozeMinutes, int? volume}) =>
+      _channel.invokeMethod("saveOptions", {"snoozeMinutes": snoozeMinutes, "volume": volume});
+
+  /// What [alarm] plays.
+  static Future<AlarmMusic> musicOf(Alarm? alarm) async => alarm?.music ?? await _firstMusic();
+
+  /// What the one alarm there was before 1.6.115 plays, or what a new one starts with.
+  static Future<AlarmMusic> _firstMusic() async {
+    final prefs = SharedPreferencesAsync();
+    final source = await prefs.getString(_sourceKey);
+    return (
+      source: AlarmSource.values.where((value) => value.name == source).firstOrNull ?? AlarmSource.favorites,
+      playlistId: await prefs.getString(_playlistIdKey),
+      playlistName: await prefs.getString(_playlistNameKey),
+      aiPrompt: await prefs.getString(_promptKey) ?? "",
+      fadeMinutes: await prefs.getInt(_fadeKey) ?? 5,
+    );
   }
 
   /// Whether Android lets the alarm open the app over the lock screen (Android 14 asks the user).
@@ -114,24 +247,46 @@ class AlarmService {
 
   static bool _sounds(PlaybackState state) => state.playing && state.processingState == AudioProcessingState.ready;
 
-  /// Shows the alarm screen and starts the music, fading in.
-  static Future<void> ring(NavigatorState navigator) async {
+  /// The time of the alarm that rang last, as Android set it.
+  static int? _rangAt;
+
+  /// Shows the alarm screen and starts the music of alarm [id], fading in. Android can open the app more than once for
+  /// the same alarm, which has the same [at].
+  static Future<void> ring(NavigatorState navigator, {int? id, int? at}) async {
+    if (at != null && at == _rangAt) return;
+    _rangAt = at;
     _logger.info("Alarm ringing");
+    // The screen of one that wasn't answered.
+    _dealtWith.add(null);
     unawaited(navigator.pushNamed(AlarmRingingScreen.routeName));
-    await wake();
+    await wake(id: id, at: at);
   }
 
   /// Starts the music, fading in. Without a connection that's what is downloaded, and if there's nothing to hear at all,
   /// the phone's own alarm sound.
   @visibleForTesting
-  static Future<void> wake() async {
+  static Future<void> wake({int? id, int? at}) async {
+    _fadeTimer?.cancel();
     _ringing?.over = true;
-    final ringing = _ringing = _Ringing();
+    _ringing?.end();
+    final ringing = _ringing = _Ringing(id ?? 1, at);
+    _channel.setMethodCallHandler(_onCall);
+    final state = await load().onError((e, trace) {
+      _logger.severe("Couldn't read the alarms", e, trace);
+      return AlarmState({});
+    });
+    final alarm = state.alarms.where((alarm) => alarm.id == id).firstOrNull ?? state.alarms.firstOrNull;
+    ringing.id = alarm?.id ?? 1;
     final player = GetIt.instance<MusicPlayerBackgroundTask>();
-    final music = await loadMusic();
+    final music = await musicOf(alarm);
     if (ringing.over) return;
-    _snoozeChanges.add(null);
+    _changes.add(null);
     await player.setAlarmVolume(music.fadeMinutes > 0 && !ringing.awake ? fadeCurve(0) : 1.0);
+    // Only now, or what played before would be loud for a moment.
+    await _channel
+        .invokeMethod<void>("waking", {"at": at, "slow": music.source == AlarmSource.aiDj})
+        .onError((e, trace) => _logger.warning("Couldn't set the volume", e, trace));
+    if (ringing.over) return;
     // Whatever happens below: music that was found can still not play.
     ringing.silent = Timer(_patience(music) + const Duration(seconds: 15), () => unawaited(_playSound(ringing)));
     final started = await _startAnything(music, ringing);
@@ -139,6 +294,7 @@ class AlarmService {
     if (started) {
       // It was heard: if it pauses now, that's the listener or a call.
       ringing.silent?.cancel();
+      await _channel.invokeMethod("heard", {"at": at});
     } else {
       await _playSound(ringing);
     }
@@ -241,7 +397,9 @@ class AlarmService {
     final player = GetIt.instance<MusicPlayerBackgroundTask>();
     if (ringing.over || ringing.awake || ringing.music != null || _sounds(player.playbackState.value)) return;
     _logger.warning("No music for the alarm, playing the phone's own alarm sound");
-    ringing.music = player.playbackState.where(_sounds).listen((_) => unawaited(_channel.invokeMethod("stopSound")));
+    ringing.music = player.playbackState
+        .where(_sounds)
+        .listen((_) => unawaited(_channel.invokeMethod("heard", {"at": ringing.at})));
     await _channel.invokeMethod("playSound");
   }
 
@@ -300,52 +458,80 @@ class AlarmService {
     });
   }
 
-  static Future<void> _finish() async {
+  /// [ringing] is heard or dealt with. Another one may ring by now, which goes on.
+  static Future<void> _finish(_Ringing? ringing, {bool awake = false}) async {
+    ringing?.end();
+    // The volume is the other one's by now.
+    if (!identical(ringing, _ringing)) return;
     _fadeTimer?.cancel();
-    _ringing?.silent?.cancel();
-    unawaited(_ringing?.music?.cancel());
-    await GetIt.instance<MusicPlayerBackgroundTask>().setAlarmVolume(1.0);
-    await _channel.invokeMethod("finish");
+    // Android puts the phone's volume back first, unless the music goes on.
+    await _channel.invokeMethod("finish", {"at": ringing?.at, "awake": awake});
+    if (identical(ringing, _ringing)) await GetIt.instance<MusicPlayerBackgroundTask>().setAlarmVolume(1.0);
   }
 
   /// "I'm up": keeps the music playing at full volume.
   static Future<void> wakeUp() {
     _ringing?.awake = true;
-    return _finish();
+    return _finish(_ringing, awake: true);
   }
 
   static Future<void> stop() async {
-    _ringing?.over = true;
+    final ringing = _ringing;
+    ringing?.over = true;
     await GetIt.instance<MusicPlayerBackgroundTask>().pause();
-    await _finish();
+    await _finish(ringing);
   }
 
-  /// Pauses and rings again in [snoozeMinutes]. Returns when.
+  /// Pauses and rings again after the snooze time. Returns when.
   static Future<DateTime> snooze() async {
-    _ringing?.over = true;
+    final ringing = _ringing;
+    ringing?.over = true;
+    // First: whatever goes wrong with the rest, it has to ring again.
+    final time = await _channel.invokeMethod<int>("snooze", ringing?.id ?? 1);
     await GetIt.instance<MusicPlayerBackgroundTask>().pause();
-    await _finish();
-    final time = await _channel.invokeMethod<int>("snooze", {"minutes": snoozeMinutes});
-    _snoozeChanges.add(null);
+    await _finish(ringing);
+    _changes.add(null);
     return DateTime.fromMillisecondsSinceEpoch(time!);
   }
 
-  static final _snoozeChanges = StreamController<void>.broadcast();
-
-  /// When the alarm was snoozed, or rings (again).
-  static Stream<void> get snoozeChanges => _snoozeChanges.stream;
-
-  /// When a snoozed alarm rings again, or null when none is.
-  static Future<DateTime?> snoozedUntil() async {
-    final time = await _channel.invokeMethod<int>("snoozedUntil");
-    return time == null ? null : DateTime.fromMillisecondsSinceEpoch(time);
+  static Future<void> _onCall(MethodCall call) async {
+    _changes.add(null);
+    final ringing = _ringing;
+    // Flutter keeps a call from before this was listening, so it can be about an earlier one.
+    if (call.method != "handled" || ringing == null || ringing.at != call.arguments) return;
+    if (ringing.over || ringing.awake) return;
+    ringing.over = true;
+    _dealtWith.add(null);
+    await GetIt.instance<MusicPlayerBackgroundTask>().pause();
+    await _finish(ringing);
   }
 
-  static Future<void> cancelSnooze() => _channel.invokeMethod("cancelSnooze");
+  static final _changes = StreamController<void>.broadcast();
+
+  /// When an alarm rings, or was snoozed or stopped.
+  static Stream<void> get changes {
+    _channel.setMethodCallHandler(_onCall);
+    return _changes.stream;
+  }
+
+  static final _dealtWith = StreamController<void>.broadcast();
+
+  /// When the alarm was stopped or snoozed from its notification, or rings again: its screen can go.
+  static Stream<void> get dealtWith => _dealtWith.stream;
+
+  static Future<void> cancelSnooze(int id) => _channel.invokeMethod("cancelSnooze", id);
 }
 
 /// One time the alarm rings.
 class _Ringing {
+  _Ringing(this.id, this.at);
+
+  /// Which alarm.
+  int id;
+
+  /// The time Android rang it for, or null when it's only tried out.
+  final int? at;
+
   /// Stopped or snoozed: nothing may start any more.
   bool over = false;
 
@@ -360,4 +546,9 @@ class _Ringing {
 
   /// Set while the phone's alarm sound plays, to stop it once there's music.
   StreamSubscription<PlaybackState>? music;
+
+  void end() {
+    silent?.cancel();
+    unawaited(music?.cancel());
+  }
 }

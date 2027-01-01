@@ -159,28 +159,10 @@ class BackgroundChannels private constructor(private val context: Context) {
         // Used while the app starts, when there may be no screen yet, so it can't use MainActivity's alarm channel.
         MethodChannel(messenger, BACKUP_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
-                "getAlarm" -> {
-                    val alarm = MusicAlarm.load(context)
-                    result.success(
-                        mapOf(
-                            "enabled" to alarm.enabled,
-                            "hour" to alarm.hour,
-                            "minute" to alarm.minute,
-                            "days" to alarm.days,
-                        ),
-                    )
-                }
+                "getAlarm" -> result.success(MusicAlarm.backup(context))
                 "saveAlarm" -> {
                     try {
-                        MusicAlarm.save(
-                            context,
-                            MusicAlarm.Settings(
-                                call.argument<Boolean>("enabled") ?: false,
-                                call.argument<Int>("hour") ?: 7,
-                                call.argument<Int>("minute") ?: 0,
-                                call.argument<Int>("days") ?: 0,
-                            ),
-                        )
+                        MusicAlarm.restore(context, call.arguments<Map<String, Any?>>() ?: emptyMap())
                     } catch (e: SecurityException) {
                         // Android 12 lets the user forbid exact alarms. It's saved, just not scheduled.
                         Log.w(BACKUP_CHANNEL_LOG_TAG, "Not allowed to schedule the alarm", e)

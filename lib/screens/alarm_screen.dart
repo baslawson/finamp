@@ -2,252 +2,214 @@ import 'dart:async';
 
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/extensions/localizations.dart';
-import 'package:finamp/models/finamp_models.dart';
-import 'package:finamp/models/jellyfin_models.dart';
+import 'package:finamp/screens/alarm_edit_screen.dart';
 import 'package:finamp/services/alarm_service.dart';
-import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
-import 'package:get_it/get_it.dart';
 import 'package:intl/intl.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-/// Sets the music alarm: when it rings and what it plays.
+/// The music alarms, and what goes for all of them.
 class AlarmScreen extends StatefulWidget {
   const AlarmScreen({super.key});
 
   static const routeName = "/alarm";
+
+  /// Short names of the days, Monday first like the bit mask.
+  static List<String> dayNames(BuildContext context) {
+    final monday = DateTime(2024, 1, 1);
+    return [
+      for (var day = 0; day < 7; day++)
+        DateFormat.E(Localizations.localeOf(context).toString()).format(monday.add(Duration(days: day))),
+    ];
+  }
+
+  static String untilText(BuildContext context, DateTime next) {
+    final until = next.difference(DateTime.now());
+    return context.l10n.alarmRingsIn(until.inHours, until.inMinutes % 60);
+  }
+
+  /// Like "Mon 06:30".
+  static String dayAndTime(BuildContext context, DateTime time) =>
+      "${dayNames(context)[time.weekday - 1]} ${TimeOfDay.fromDateTime(time).format(context)}";
+
+  static String musicText(BuildContext context, AlarmMusic music) => switch (music.source) {
+    AlarmSource.favorites => context.l10n.alarmSourceFavorites,
+    AlarmSource.shuffleAll => context.l10n.alarmSourceShuffleAll,
+    AlarmSource.playlist => music.playlistName ?? context.l10n.alarmSourcePlaylist,
+    AlarmSource.aiDj => context.l10n.alarmSourceAiDj,
+  };
 
   @override
   State<AlarmScreen> createState() => _AlarmScreenState();
 }
 
 class _AlarmScreenState extends State<AlarmScreen> with WidgetsBindingObserver {
-  AlarmTime? _time;
-  AlarmMusic? _music;
-  DateTime? _next;
+  AlarmState? _state;
+
+  /// What the one alarm there was before 1.6.115 plays.
+  AlarmMusic? _firstMusic;
+  int? _volume;
   bool _notificationsAllowed = true;
   bool _fullScreenAllowed = true;
-  DateTime? _snoozedUntil;
-  late final StreamSubscription<void> _snoozes;
-  final _prompt = TextEditingController();
+  late final StreamSubscription<void> _changes;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _snoozes = AlarmService.snoozeChanges.listen((_) => unawaited(_checkSnooze()));
-    _load();
+    _changes = AlarmService.changes.listen((_) => unawaited(_load()));
+    unawaited(_load());
+    unawaited(_checkPermissions());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    unawaited(_snoozes.cancel());
-    _prompt.dispose();
+    unawaited(_changes.cancel());
     super.dispose();
   }
 
-  // Permissions may have been changed in Android's settings.
+  // Permissions may have been changed in Android's settings, and an alarm may have rung.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
     unawaited(_checkPermissions());
-    unawaited(_checkSnooze());
-  }
-
-  Future<void> _checkSnooze() async {
-    final until = await AlarmService.snoozedUntil();
-    if (mounted) setState(() => _snoozedUntil = until);
+    unawaited(_load());
   }
 
   Future<void> _load() async {
-    final time = await AlarmService.loadTime();
-    final music = await AlarmService.loadMusic();
-    _prompt.text = music.aiPrompt;
-    await _checkPermissions();
+    final state = await AlarmService.load();
+    final music = await AlarmService.musicOf(null);
     if (!mounted) return;
     setState(() {
-      _time = time;
-      _music = music;
+      _state = state;
+      _firstMusic = music;
     });
-    if (time.enabled) _next = await AlarmService.saveTime(time);
-    _snoozedUntil = await AlarmService.snoozedUntil();
-    if (mounted) setState(() {});
   }
 
   Future<void> _checkPermissions() async {
     final notifications = await Permission.notification.isGranted;
     final fullScreen = await AlarmService.canUseFullScreenIntent();
-    if (mounted) {
-      setState(() {
-        _notificationsAllowed = notifications;
-        _fullScreenAllowed = fullScreen;
-      });
-    }
-  }
-
-  Future<void> _saveTime(AlarmTime time) async {
-    setState(() => _time = time);
-    if (time.enabled && !_notificationsAllowed) {
-      await Permission.notification.request();
-      await _checkPermissions();
-    }
-    final next = await AlarmService.saveTime(time);
-    // Switching it off ends the snooze too.
-    final snoozedUntil = await AlarmService.snoozedUntil();
     if (!mounted) return;
     setState(() {
-      _next = next;
-      _snoozedUntil = snoozedUntil;
+      _notificationsAllowed = notifications;
+      _fullScreenAllowed = fullScreen;
     });
-    if (next != null) {
-      GlobalSnackbar.message((context) => context.l10n.alarmSetFor(_untilText(context, next)));
+  }
+
+  Future<void> _askForNotifications() async {
+    if (_notificationsAllowed) return;
+    await Permission.notification.request();
+    await _checkPermissions();
+  }
+
+  Future<void> _turn(Alarm alarm, bool enabled) async {
+    if (enabled) await _askForNotifications();
+    final state = await AlarmService.change(alarm.id, (alarm) => alarm.copyWith(enabled: enabled));
+    if (!mounted) return;
+    setState(() => _state = state);
+    if (state.next(alarm) case final next?) {
+      GlobalSnackbar.message((context) => context.l10n.alarmSetFor(AlarmScreen.untilText(context, next)));
     }
   }
 
-  Future<void> _saveMusic(AlarmMusic music) async {
-    setState(() => _music = music);
-    await AlarmService.saveMusic(music);
-  }
-
-  String _untilText(BuildContext context, DateTime next) {
-    final until = next.difference(DateTime.now());
-    return context.l10n.alarmRingsIn(until.inHours, until.inMinutes % 60);
-  }
-
-  Future<void> _pickPlaylist(AlarmMusic music) async {
-    final playlists =
-        await GetIt.instance<JellyfinApiHelper>().getItems(
-          includeItemTypes: BaseItemDtoType.playlist.jellyfinName,
-          recursive: true,
-          sortBy: "SortName",
-        ) ??
-        [];
+  Future<void> _add() async {
+    final picked = await showTimePicker(context: context, initialTime: const TimeOfDay(hour: 7, minute: 0));
+    if (picked == null) return;
+    await _askForNotifications();
+    final music = await AlarmService.musicOf(_state?.alarms.lastOrNull);
+    final state = await AlarmService.save(Alarm(enabled: true, hour: picked.hour, minute: picked.minute, music: music));
     if (!mounted) return;
-    final picked = await showDialog<BaseItemDto>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(context.l10n.alarmPickPlaylist),
-        children: [
-          for (final playlist in playlists)
-            SimpleDialogOption(onPressed: () => Navigator.of(context).pop(playlist), child: Text(playlist.name ?? "")),
-        ],
+    setState(() => _state = state);
+    await _edit(state.alarms.last);
+  }
+
+  Future<void> _edit(Alarm alarm) async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (context) => AlarmEditScreen(id: alarm.id)));
+    await _load();
+  }
+
+  Future<void> _setSnooze(int minutes) async {
+    await AlarmService.saveOptions(snoozeMinutes: minutes);
+    await _load();
+  }
+
+  String _daysText(Alarm alarm) => switch (alarm.days) {
+    0 => context.l10n.alarmOnceShort,
+    127 => context.l10n.alarmEveryDay,
+    31 => context.l10n.alarmWeekdays,
+    96 => context.l10n.alarmWeekend,
+    final days => [
+      for (final (day, name) in AlarmScreen.dayNames(context).indexed)
+        if (days & (1 << day) != 0) name,
+    ].join(", "),
+  };
+
+  Widget _alarmCard(Alarm alarm, AlarmState state) {
+    final theme = Theme.of(context);
+    final next = state.next(alarm);
+    final skipped = state.skipped(alarm);
+    final music = alarm.music ?? _firstMusic;
+    return Card(
+      margin: const EdgeInsets.only(top: 12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _edit(alarm),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      TimeOfDay(hour: alarm.hour, minute: alarm.minute).format(context),
+                      style: theme.textTheme.displaySmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: alarm.enabled ? null : theme.colorScheme.outline,
+                      ),
+                    ),
+                    Text(
+                      [_daysText(alarm), if (music != null) AlarmScreen.musicText(context, music)].join(" · "),
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                    Text(
+                      next == null ? context.l10n.alarmOff : AlarmScreen.untilText(context, next),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    if (skipped != null)
+                      Text(
+                        context.l10n.alarmSkips(AlarmScreen.dayAndTime(context, skipped)),
+                        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary),
+                      ),
+                  ],
+                ),
+              ),
+              Switch(value: alarm.enabled, onChanged: (enabled) => _turn(alarm, enabled)),
+            ],
+          ),
+        ),
       ),
     );
-    if (picked != null) {
-      await _saveMusic((
-        source: AlarmSource.playlist,
-        playlistId: picked.id.raw,
-        playlistName: picked.name,
-        aiPrompt: music.aiPrompt,
-        fadeMinutes: music.fadeMinutes,
-      ));
-    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final time = _time;
-    final music = _music;
-    if (time == null || music == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    final state = _state;
+    if (state == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     final textTheme = Theme.of(context).textTheme;
-    final timeOfDay = TimeOfDay(hour: time.hour, minute: time.minute);
-    // Monday first, like the bit mask.
-    final monday = DateTime(2024, 1, 1);
-    final dayNames = [
-      for (var day = 0; day < 7; day++)
-        DateFormat.E(Localizations.localeOf(context).toString()).format(monday.add(Duration(days: day))),
-    ];
-
-    AlarmMusic withMusic({AlarmSource? source, int? fadeMinutes, String? aiPrompt}) => (
-      source: source ?? music.source,
-      playlistId: music.playlistId,
-      playlistName: music.playlistName,
-      aiPrompt: aiPrompt ?? music.aiPrompt,
-      fadeMinutes: fadeMinutes ?? music.fadeMinutes,
-    );
+    final volume = _volume ?? state.volume;
 
     return Scaffold(
       appBar: AppBar(title: Text(context.l10n.alarm)),
       body: ListView(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () async {
-                    final picked = await showTimePicker(context: context, initialTime: timeOfDay);
-                    if (picked != null) {
-                      await _saveTime((enabled: true, hour: picked.hour, minute: picked.minute, days: time.days));
-                    }
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Text(
-                      timeOfDay.format(context),
-                      style: textTheme.displayMedium?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        color: time.enabled ? null : Theme.of(context).colorScheme.outline,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Switch(
-                value: time.enabled,
-                onChanged: (enabled) =>
-                    _saveTime((enabled: enabled, hour: time.hour, minute: time.minute, days: time.days)),
-              ),
-            ],
-          ),
-          Text(
-            time.enabled && _next != null ? _untilText(context, _next!) : context.l10n.alarmOff,
-            style: textTheme.bodyMedium,
-          ),
-          if (_snoozedUntil case final until?)
-            Card(
-              margin: const EdgeInsets.only(top: 12),
-              child: ListTile(
-                leading: const Icon(TablerIcons.zzz),
-                title: Text(context.l10n.alarmSnoozedUntil(TimeOfDay.fromDateTime(until).format(context))),
-                trailing: TextButton(
-                  onPressed: () async {
-                    await AlarmService.cancelSnooze();
-                    if (mounted) setState(() => _snoozedUntil = null);
-                  },
-                  child: Text(MaterialLocalizations.of(context).cancelButtonLabel),
-                ),
-              ),
-            ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (var day = 0; day < 7; day++)
-                FilterChip(
-                  label: Text(dayNames[day]),
-                  selected: time.days & (1 << day) != 0,
-                  onSelected: (_) => _saveTime((
-                    enabled: time.enabled,
-                    hour: time.hour,
-                    minute: time.minute,
-                    days: time.days ^ (1 << day),
-                  )),
-                ),
-            ],
-          ),
-          if (time.days == 0)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(context.l10n.alarmOnce, style: textTheme.bodySmall),
-            ),
           if (!_notificationsAllowed || !_fullScreenAllowed)
             Card(
-              margin: const EdgeInsets.only(top: 16),
+              margin: const EdgeInsets.only(top: 12),
               color: Theme.of(context).colorScheme.errorContainer,
               child: ListTile(
                 leading: const Icon(TablerIcons.alert_triangle),
@@ -268,75 +230,53 @@ class _AlarmScreenState extends State<AlarmScreen> with WidgetsBindingObserver {
                 ),
               ),
             ),
-          const Divider(height: 32),
-          Text(context.l10n.alarmWakeUpTo, style: textTheme.titleMedium),
-          RadioGroup<AlarmSource>(
-            groupValue: music.source,
-            onChanged: (source) async {
-              if (source == AlarmSource.playlist) {
-                await _pickPlaylist(music);
-              } else if (source != null) {
-                await _saveMusic(withMusic(source: source));
-              }
-            },
-            child: Column(
-              children: [
-                RadioListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: AlarmSource.favorites,
-                  title: Text(context.l10n.alarmSourceFavorites),
+          for (final MapEntry(key: id, value: until) in state.snoozes.entries)
+            Card(
+              margin: const EdgeInsets.only(top: 12),
+              child: ListTile(
+                leading: const Icon(TablerIcons.zzz),
+                title: Text(context.l10n.alarmSnoozedUntil(TimeOfDay.fromDateTime(until).format(context))),
+                trailing: TextButton(
+                  onPressed: () async {
+                    await AlarmService.cancelSnooze(id);
+                    await _load();
+                  },
+                  child: Text(MaterialLocalizations.of(context).cancelButtonLabel),
                 ),
-                RadioListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: AlarmSource.shuffleAll,
-                  title: Text(context.l10n.alarmSourceShuffleAll),
-                ),
-                RadioListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: AlarmSource.playlist,
-                  title: Text(context.l10n.alarmSourcePlaylist),
-                  subtitle: music.playlistName == null ? null : Text(music.playlistName!),
-                  secondary: music.source == AlarmSource.playlist
-                      ? IconButton(
-                          icon: const Icon(TablerIcons.edit),
-                          tooltip: context.l10n.alarmPickPlaylist,
-                          onPressed: () => _pickPlaylist(music),
-                        )
-                      : null,
-                ),
-                RadioListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: AlarmSource.aiDj,
-                  title: Text(context.l10n.alarmSourceAiDj),
-                ),
-              ],
-            ),
-          ),
-          if (music.source == AlarmSource.aiDj)
-            TextField(
-              controller: _prompt,
-              decoration: InputDecoration(
-                labelText: context.l10n.aiDjPrompt,
-                hintText: context.l10n.alarmAiDjHint,
-                border: const OutlineInputBorder(),
               ),
-              onChanged: (prompt) => unawaited(_saveMusic(withMusic(aiPrompt: prompt))),
             ),
+          if (state.alarms.isEmpty)
+            Padding(padding: const EdgeInsets.only(top: 24, bottom: 8), child: Text(context.l10n.alarmNone)),
+          for (final alarm in state.alarms) _alarmCard(alarm, state),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(onPressed: _add, icon: const Icon(TablerIcons.plus), label: Text(context.l10n.alarmAdd)),
+          const Divider(height: 32),
+          Text(context.l10n.alarmForAll, style: textTheme.titleMedium),
+          const SizedBox(height: 12),
+          Text(context.l10n.alarmSnoozeLength),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            children: [
+              for (final minutes in const [5, 10, 15, 20])
+                ChoiceChip(
+                  label: Text(context.l10n.alarmMinutes(minutes)),
+                  selected: state.snoozeMinutes == minutes,
+                  onSelected: (_) => _setSnooze(minutes),
+                ),
+            ],
+          ),
           const SizedBox(height: 16),
-          Text(context.l10n.alarmFadeIn(music.fadeMinutes), style: textTheme.titleMedium),
+          Text(context.l10n.alarmVolume(volume)),
           Slider(
-            value: music.fadeMinutes.toDouble(),
-            max: 15,
-            divisions: 15,
-            onChanged: (minutes) => setState(() => _music = withMusic(fadeMinutes: minutes.round())),
-            onChangeEnd: (minutes) => _saveMusic(withMusic(fadeMinutes: minutes.round())),
+            value: volume.toDouble().clamp(10, 100),
+            min: 10,
+            max: 100,
+            divisions: 9,
+            onChanged: (percent) => setState(() => _volume = percent.round()),
+            onChangeEnd: (percent) => AlarmService.saveOptions(volume: percent.round()),
           ),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: () => AlarmService.ring(Navigator.of(context)),
-            icon: const Icon(TablerIcons.alarm),
-            label: Text(context.l10n.alarmTest),
-          ),
+          Text(context.l10n.alarmVolumeHint, style: textTheme.bodySmall),
           const SizedBox(height: 24),
         ],
       ),

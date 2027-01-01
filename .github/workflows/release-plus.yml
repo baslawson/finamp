@@ -100,7 +100,7 @@ jobs:
 
       - name: Test native audio processors
         working-directory: android
-        run: ./gradlew :just_audio:testPcmAudioProcessors :app:testArtworkPolicy --console=plain
+        run: ./gradlew :just_audio:testPcmAudioProcessors :app:testArtworkPolicy :app:testAlarmTimes --console=plain
 
       # For the release job, and the download for manual runs.
       - name: Upload APKs

@@ -1050,7 +1050,11 @@ class _FinampState extends State<Finamp> with WindowListener {
         }
 
       case "alarm":
-        await AlarmService.ring(state);
+        await AlarmService.ring(
+          state,
+          id: int.tryParse(uri.queryParameters["id"] ?? ""),
+          at: int.tryParse(uri.queryParameters["at"] ?? ""),
+        );
 
       case "show":
         switch (uri.pathSegments) {

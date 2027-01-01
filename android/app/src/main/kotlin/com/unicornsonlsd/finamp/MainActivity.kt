@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.Intent.CATEGORY_APP_MUSIC
 import android.media.MediaRecorder
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore.INTENT_ACTION_MUSIC_PLAYER
@@ -38,6 +39,9 @@ class MainActivity : AudioServiceActivity() {
 
     private lateinit var mediaRouter: MediaRouter
 
+    /** The alarm this was last opened for. */
+    private var shownAlarm: Uri? = null
+
     /** Result of the voice search that is currently waiting for the speech recognizer. */
     private var pendingVoiceSearch: MethodChannel.Result? = null
 
@@ -61,6 +65,14 @@ class MainActivity : AudioServiceActivity() {
     override fun onResume() {
         super.onResume()
         AppUpdater.foreground = this
+        // Opened some other way while the alarm sounds, like without permission for notifications: this is where it can
+        // be stopped. The app rings only once for the same alarm.
+        MusicAlarmService.running?.sounding?.let {
+            if (it.data != shownAlarm) {
+                shownAlarm = it.data
+                startActivity(it)
+            }
+        }
     }
 
     override fun onPause() {
@@ -69,13 +81,19 @@ class MainActivity : AudioServiceActivity() {
     }
 
     private fun updateIntent(intent: Intent) {
-        if (intent.data?.toString() == MusicAlarm.ALARM_URI) {
+        if (MusicAlarm.isRingUri(intent.data) && MusicAlarm.isOver(this, intent.data)) {
+            // Opened again from the recent apps, with what it was opened with this morning.
+            intent.data = null
+            intent.action = Intent.ACTION_MAIN
+        }
+        // The app isn't told of a link from the recent apps.
+        if (MusicAlarm.isRingUri(intent.data) && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            shownAlarm = intent.data
             // Opened by the alarm: show over the lock screen and wake the display.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 setShowWhenLocked(true)
                 setTurnScreenOn(true)
             }
-            getSystemService(NotificationManager::class.java).cancel(MusicAlarm.NOTIFICATION_ID)
         }
         if (
             (intent.action == INTENT_ACTION_MUSIC_PLAYER || intent.action == CATEGORY_APP_MUSIC) &&
@@ -123,43 +141,63 @@ class MainActivity : AudioServiceActivity() {
             }
         }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ALARM_CHANNEL).setMethodCallHandler { call, result ->
+        val alarmChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ALARM_CHANNEL)
+        MusicAlarm.onHandled = { at -> alarmChannel.invokeMethod("handled", at) }
+        MusicAlarm.onRang = { alarmChannel.invokeMethod("rang", null) }
+        alarmChannel.setMethodCallHandler { call, result ->
             when (call.method) {
-                "get" -> {
-                    val settings = MusicAlarm.load(this)
-                    result.success(
-                        mapOf(
-                            "enabled" to settings.enabled,
-                            "hour" to settings.hour,
-                            "minute" to settings.minute,
-                            "days" to settings.days,
-                        ),
-                    )
-                }
-                "save" -> result.success(
-                    MusicAlarm.save(
+                "load" -> result.success(MusicAlarm.state(this))
+                "save" -> {
+                    MusicAlarm.saveAlarm(
                         this,
-                        MusicAlarm.Settings(
-                            call.argument<Boolean>("enabled") ?: false,
-                            call.argument<Int>("hour") ?: 7,
-                            call.argument<Int>("minute") ?: 0,
-                            call.argument<Int>("days") ?: 0,
-                        ),
-                    ),
-                )
-                "snooze" -> result.success(MusicAlarm.snooze(this, call.argument<Int>("minutes") ?: 10))
-                "snoozedUntil" -> result.success(MusicAlarm.snoozedUntil(this))
-                "cancelSnooze" -> {
-                    MusicAlarm.cancelSnooze(this)
+                        call.argument<String>("alarm")!!,
+                        call.argument<Boolean>("wasEnabled") ?: false,
+                    )
+                    result.success(MusicAlarm.state(this))
+                }
+                "delete" -> {
+                    MusicAlarm.deleteAlarm(this, call.arguments as Int)
+                    result.success(MusicAlarm.state(this))
+                }
+                "saveOptions" -> {
+                    MusicAlarm.saveOptions(this, call.argument<Int>("snoozeMinutes"), call.argument<Int>("volume"))
                     result.success(null)
                 }
-                "playSound" -> result.success(MusicAlarm.playSound(applicationContext))
-                "stopSound" -> {
-                    MusicAlarm.stopSound()
+                "snooze" -> result.success(MusicAlarm.snooze(this, call.arguments as Int))
+                "cancelSnooze" -> {
+                    MusicAlarm.cancelSnooze(this, call.arguments as Int)
+                    result.success(null)
+                }
+                "waking" -> {
+                    MusicAlarm.raiseVolume(this)
+                    MusicAlarmService.running?.let {
+                        if (call.argument<Boolean>("slow") == true && it.at == call.argument<Number>("at")?.toLong()) {
+                            it.waitLonger()
+                        }
+                    }
+                    result.success(null)
+                }
+                "playSound" -> result.success(
+                    MusicAlarmService.running?.playSound(pausesOthers = false)
+                        ?: MusicAlarm.playSound(applicationContext),
+                )
+                // There's music.
+                "heard" -> {
+                    MusicAlarm.quiet(applicationContext, call.argument<Number>("at")?.toLong())
                     result.success(null)
                 }
                 "finish" -> {
-                    MusicAlarm.stopSound()
+                    if (!MusicAlarm.quiet(applicationContext, call.argument<Number>("at")?.toLong())) {
+                        // Another alarm rings by now, which Android doesn't open by itself over this one.
+                        result.success(null)
+                        MusicAlarmService.running?.let { startActivity(it.openIntent()) }
+                        return@setMethodCallHandler
+                    }
+                    if (call.argument<Boolean>("awake") == true) {
+                        MusicAlarm.keepVolume(this)
+                    } else {
+                        MusicAlarm.restoreVolume(this)
+                    }
                     // The alarm is dealt with, so stop showing over the lock screen.
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                         setShowWhenLocked(false)

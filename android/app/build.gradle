@@ -111,6 +111,14 @@ dependencies {
 }
 
 afterEvaluate {
+    tasks.register('testAlarmTimes', JavaExec) {
+        group = 'verification'
+        description = 'Tests when the alarms ring without a device.'
+        dependsOn 'compileDebugUnitTestJavaWithJavac'
+        classpath = tasks.named('testDebugUnitTest').get().classpath
+        mainClass = 'com.unicornsonlsd.finamp.AlarmTimesTest'
+        enableAssertions = true
+    }
     tasks.register('testArtworkPolicy', JavaExec) {
         group = 'verification'
         description = 'Tests artwork file validation and bounded downloads without a device.'

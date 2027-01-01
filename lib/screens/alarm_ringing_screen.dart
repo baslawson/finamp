@@ -22,16 +22,28 @@ class _AlarmRingingScreenState extends ConsumerState<AlarmRingingScreen> {
   late final Timer _clock;
   DateTime _now = DateTime.now();
   bool _handled = false;
+  int _snoozeMinutes = 10;
+  late final StreamSubscription<void> _dealtWith;
 
   @override
   void initState() {
     super.initState();
+    unawaited(
+      AlarmService.load().then((state) {
+        if (mounted) setState(() => _snoozeMinutes = state.snoozeMinutes);
+      }),
+    );
+    _dealtWith = AlarmService.dealtWith.listen((_) {
+      _handled = true;
+      _close();
+    });
     _clock = Timer.periodic(const Duration(seconds: 10), (_) => setState(() => _now = DateTime.now()));
   }
 
   @override
   void dispose() {
     _clock.cancel();
+    unawaited(_dealtWith.cancel());
     // Leaving the screen any other way counts as being awake.
     if (!_handled) unawaited(AlarmService.wakeUp());
     super.dispose();
@@ -40,7 +52,13 @@ class _AlarmRingingScreenState extends ConsumerState<AlarmRingingScreen> {
   Future<void> _act(Future<void> Function() action) async {
     _handled = true;
     await action();
-    if (mounted) Navigator.of(context).pop();
+    _close();
+  }
+
+  // Another page may have been opened over it, like that of the next alarm.
+  void _close() {
+    if (!mounted) return;
+    if (ModalRoute.of(context) case final route? when route.isActive) Navigator.of(context).removeRoute(route);
   }
 
   @override
@@ -94,7 +112,7 @@ class _AlarmRingingScreenState extends ConsumerState<AlarmRingingScreen> {
                           );
                         }),
                         icon: const Icon(TablerIcons.zzz),
-                        label: Text(context.l10n.alarmSnooze(AlarmService.snoozeMinutes)),
+                        label: Text(context.l10n.alarmSnooze(_snoozeMinutes)),
                       ),
                     ),
                   ),

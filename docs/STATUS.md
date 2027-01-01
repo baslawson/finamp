@@ -13,7 +13,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 - **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.114). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,151 tests on 2027-01-01). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,167 tests on 2027-01-01). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -39,6 +39,23 @@ Not done yet:
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
 
+## 1.6.115: a better alarm (2027-01-01)
+
+No analyzer update needed.
+
+1. **Always a sound** (`MusicAlarmService.kt`): a service runs from the moment an alarm rings until music is heard or it's dealt with. The app gets 30 s to start music (80 s for an AI DJ mix), then it's the phone's own alarm sound. That sound starts straight away while the phone is in use, and when Android won't open the app by itself. Stop, Snooze and Play music are on the notification. Without an answer it stops after 10 minutes and leaves a "Missed alarm" notification. A check every minute starts the service again after a crash; then the app isn't opened by itself, as it could crash again.
+2. **Several alarms** (`MusicAlarm.kt`, `alarm_service.dart`): kept as JSON in the native preferences, each with its time, days and music. Only the first one due is scheduled; the next gets its turn when that has rung. Each can be snoozed by itself. The alarm from before stays as the first one.
+3. **Every ring has its time (`at`)**: calls between Android and the app carry it, so an alarm that's stopped late can't end the next one, and the same alarm doesn't ring twice.
+4. **Wake-up volume**: the media volume is set when the music starts, and put back on stop or snooze unless it was changed by hand.
+5. **Skip the next one, snooze length** (5 to 20 minutes), and picking a **playlist** without a connection.
+6. **Backups** have all alarms. The first one is also written the way 1.6.114 knows it. Old backups still work.
+
+`./gradlew :app:testAlarmTimes` tests when alarms ring; the rest of the Android side has no automatic tests.
+
+Left as they are:
+- If Bluetooth connects while the alarm rings, the speaker's media volume can stay raised: Android keeps a volume for each output.
+- "Do Not Disturb" set to total silence also silences alarms.
+
 ## 1.6.114: the alarm, and fixes for a bad connection (2027-01-01)
 
 Fixes only, no analyzer update needed.
@@ -51,7 +68,6 @@ Fixes only, no analyzer update needed.
 6. **Sleep sounds** stop when earbuds disconnect (or pause, when they follow the music) and pause during a call.
 
 Left as they are:
-- While the phone is in use, Android may show the alarm as a notification only, and it's silent until tapped. Sound would have to come from a service of its own.
 - Sleep sounds don't ask Android for the sound themselves, as that would stop another app's music. So without any music played in Finamp+ before, a call is left to Android.
 - A song cut off by closing the app and played on later counts as two listens.
 - `MusicAlarm.kt` and `MainActivity.kt` have no automatic tests.
@@ -279,6 +295,7 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 
 ## To check next
 
+- **1.6.115 on the phone:** set an alarm two minutes ahead for each of these. Locked: the music starts over the lock screen. In use: the phone's alarm sound starts at once; try Stop, Snooze and Play music, and let the snoozed one ring. With media volume at zero: it should be heard, and the volume be zero again after Stop. Two alarms a minute apart. Skip one morning of a repeating alarm. Restart the phone with an alarm set.
 - **1.6.114 on the phone:** the alarm in airplane mode with downloads (it should play those), and with none (the phone's own alarm sound). Snooze it, and cancel that on the alarm page. Open the app again hours after the alarm: it shouldn't ring. In the car, tap a song in a list. Sleep sounds: disconnect the earbuds. Close the app halfway through a song, open it, and see whether it's in Year in Music.
 - **1.6.113 on the phone:** delete an album while it downloads: nothing of it should come back, and other downloads should go on. Offline, filter on favourites, and turn the order around with "Play count" chosen. Sleep timer on "After current track" with crossfade on: no bit of the next song. Turn the radio off with songs of your own queued.
 - **1.6.112 on two devices:** both on 1.6.112. Play and skip some songs on one: the other's Year in Music and learned skips should show them after both have synced (up to 10 minutes later). Change a setting on one and open the app on the other: it should be there right away, without a restart. Block an artist on each before syncing: both should stay blocked.
