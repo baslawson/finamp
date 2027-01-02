@@ -39,11 +39,21 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
             if (ids.isNotEmpty()) {
                 manager.updateAppWidget(ids, buildViews(context))
             }
+            PlaybackTileService.refresh(context)
         }
+
+        class Now(val title: String?, val playing: Boolean)
+
+        fun now(context: Context): Now {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            return Now(prefs.getString("title", null), heard && prefs.getBoolean("playing", false))
+        }
+
+        fun playPauseIntent(context: Context) = mediaButtonIntent(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
 
         private fun buildViews(context: Context): RemoteViews {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val playing = heard && prefs.getBoolean("playing", false)
+            val playing = now(context).playing
             return RemoteViews(context.packageName, R.layout.now_playing_widget).apply {
                 setTextViewText(R.id.widget_title, prefs.getString("title", null) ?: context.getString(R.string.app_name))
                 setTextViewText(R.id.widget_artist, prefs.getString("artist", null) ?: "")

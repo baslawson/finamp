@@ -96,12 +96,18 @@ List<AppPlaceGroup> settingsGroups(AppLocalizations l, {bool? android, bool? ios
           l.enableTranscoding,
           l.transcodingStreamingFormatTitle,
           l.bitrate,
+          if (android ?? Platform.isAndroid) l.mobileBitrateTitle,
           l.downloadTranscodeEnableTitle,
           l.downloadTranscodeCodecTitle,
           l.downloadBitrate,
           l.multichannelHandlingTitle,
         ],
-        otherWords: {l.transcoding: "quality data usage", l.bitrate: "quality", l.downloadBitrate: "quality"},
+        otherWords: {
+          l.transcoding: "quality data usage",
+          l.mobileBitrateTitle: "cellular data usage saver bitrate",
+          l.bitrate: "quality",
+          l.downloadBitrate: "quality",
+        },
       ),
     ]),
     AppPlaceGroup(l.settingsGroupPlayback, [
@@ -359,7 +365,7 @@ List<AppPlaceGroup> settingsGroups(AppLocalizations l, {bool? android, bool? ios
         title: l.homeScreenSettingsTitle,
         icon: TablerIcons.home,
         route: HomeScreenSettingsScreen.routeName,
-        options: [l.quickActions, l.sectionsMenu],
+        options: [l.quickActions, l.forYou, l.sectionsMenu],
       ),
       AppPlace(
         title: l.interactions,

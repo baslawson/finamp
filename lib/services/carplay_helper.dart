@@ -8,6 +8,7 @@ import 'package:finamp/models/music_models.dart';
 import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/music_providers.dart';
 import 'package:finamp/services/music_screen_provider.dart';
+import 'package:finamp/services/sync_play_service.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_carplay/flutter_carplay.dart';
 import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
@@ -225,7 +226,7 @@ class CarPlayHelper {
       if (_queueService.getCurrentTrack() != null && audioHandler.paused && isUserLoggedIn) {
         _carPlayLogger.info("CarPlay connected, resuming playback");
         try {
-          audioHandler.play();
+          SyncPlayService.locally(() => audioHandler.play());
           FlutterCarplay.showSharedNowPlaying();
         } catch (e) {
           _carPlayLogger.warning("Failed to resume playback on CarPlay connect: $e");

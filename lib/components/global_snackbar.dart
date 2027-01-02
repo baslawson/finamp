@@ -165,6 +165,16 @@ class GlobalSnackbar {
     message((context) => AppLocalizations.of(context)!.connectionFailed);
   }
 
+  /// Does what the listener asked for with [action], and says so when it fails.
+  static Future<void> trying(FutureOr<void> Function() action) async {
+    try {
+      await action();
+    } catch (e, stack) {
+      _logger.warning("Something asked for failed", e, stack);
+      actionFailed(e);
+    }
+  }
+
   /// Show an unlocalized error message to the user
   static void error(dynamic event) => _enqueue((context) => _error(context, event));
   static void _error(BuildContext context, dynamic event, {bool always = false}) {

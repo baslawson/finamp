@@ -27,9 +27,10 @@ class InstantMixMenuEntry extends ConsumerWidget implements HideableMenuEntry {
       tooltip: ref.watch(finampSettingsProvider.isOffline) ? context.l10n.notAvailableInOfflineMode : null,
       onTap: () async {
         Navigator.pop(context); // close menu
-        await audioServiceHelper.startInstantMixForItem(baseItem);
-
-        GlobalSnackbar.message((context) => context.l10n.startingInstantMix, isConfirmation: true);
+        await GlobalSnackbar.trying(() async {
+          await audioServiceHelper.startInstantMixForItem(baseItem);
+          GlobalSnackbar.message((context) => context.l10n.startingInstantMix, isConfirmation: true);
+        });
       },
     );
   }

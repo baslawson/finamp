@@ -6,6 +6,8 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:crypto/crypto.dart';
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/extensions/localizations.dart';
+import 'package:finamp/services/app_opened.dart';
+import 'package:finamp/services/background_work.dart';
 import 'package:finamp/services/music_player_background_task.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -146,6 +148,10 @@ class UpdateService {
   static bool _started = false;
   static Future<void>? _running;
   static Timer? _timer;
+  static AppLifecycleListener? _opened;
+
+  // What to do again once the app is back on screen: a download that lost its connection.
+  static Future<void> Function()? _interrupted;
   static StreamSubscription<bool>? _waitingForPause;
   // The wait that may still install, after it stopped listening.
   static StreamSubscription<bool>? _waitingFor;
@@ -243,6 +249,7 @@ class UpdateService {
       await requestNotifications();
     }
     unawaited(runAutomatically());
+    _opened = onAppOpened(() => unawaited(_carryOn()));
     _timer = Timer.periodic(const Duration(hours: 12), (_) => unawaited(runAutomatically()));
   }
 
@@ -252,6 +259,9 @@ class UpdateService {
     _running = null;
     _timer?.cancel();
     _timer = null;
+    _opened?.dispose();
+    _opened = null;
+    _interrupted = null;
     _stopWaiting();
     _mode = null;
     _skipped = null;
@@ -361,8 +371,33 @@ class UpdateService {
   /// is kept, and the next one carries on from there.
   static Future<File?> download(UpdateRelease release, {bool automatic = false}) async {
     if (_busy) return null;
+    _interrupted = null;
     // Claimed before anything is awaited, so a second download can't start meanwhile.
     state.value = UpdateState(UpdateStage.downloading, release: release);
+    return BackgroundWork.run((l10n) => l10n.updateDownloadingVersion(release.tag), (task) async {
+      void progress() => task.progress = state.value.total > 0 ? state.value.received / state.value.total : null;
+      state.addListener(progress);
+      try {
+        return await _download(release, automatic: automatic);
+      } finally {
+        state.removeListener(progress);
+      }
+    });
+  }
+
+  /// Takes up the download that lost its connection, now that the app is back.
+  static Future<void> _carryOn() async {
+    final again = _interrupted;
+    _interrupted = null;
+    if (again == null || state.value.stage != UpdateStage.failed) return;
+    _logger.info("Taking up the interrupted update download");
+    await again();
+  }
+
+  @visibleForTesting
+  static Future<void> carryOn() => _carryOn();
+
+  static Future<File?> _download(UpdateRelease release, {required bool automatic}) async {
     File? part;
     // What's there may be used again, unless it turned out wrong.
     var received = 0, unusable = false;
@@ -454,6 +489,9 @@ class UpdateService {
         final drop = unusable || received == 0 || e is FileSystemException;
         if (drop && (await part?.exists() ?? false)) await part!.delete();
       } catch (_) {}
+      if (!unusable && e is! FileSystemException) {
+        _interrupted = automatic ? runAutomatically : () => downloadAndInstall(release);
+      }
       state.value = UpdateState(UpdateStage.failed, release: release, message: "$e");
       return null;
     } finally {
@@ -582,11 +620,21 @@ class UpdateService {
   }
 
   static void _offerInstall(UpdateRelease release, File file) {
+    // Nobody sees a message in the app while it's away.
+    if (BackgroundWork.away) unawaited(_notifyReady(release));
     GlobalSnackbar.message(
       (context) => context.l10n.updateReady(release.tag),
       action: (context) =>
           SnackBarAction(label: context.l10n.updateInstall, onPressed: () => unawaited(install(file, release))),
     );
+  }
+
+  static Future<void> _notifyReady(UpdateRelease release) async {
+    try {
+      await _channel.invokeMethod("ready", {"tag": release.tag});
+    } catch (e) {
+      _logger.info("Couldn't tell that the update is ready: $e");
+    }
   }
 
   /// Whether the release [tag] (e.g. "v1.2.0" or "v1.2.0-search.1") is newer than the [installed] version.

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:finamp/services/streaming_quality.dart';
 import 'package:finamp/services/rolling_reserve_service.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -412,6 +413,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
             case AudioInterruptionType.unknown:
               // Another app started playing audio and we should pause.
               wasPlayingBeforeInterruption = _player.playing;
+              // With a cause of its own, it's never the group's in Listen Together.
               pause(cause: 'another app or the system taking the sound');
               break;
           }
@@ -425,7 +427,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
             case AudioInterruptionType.pause:
               // The interruption ended and we should resume.
               if (wasPlayingBeforeInterruption) {
-                play();
+                SyncPlayService.locally(() => play());
               }
               break;
             case AudioInterruptionType.unknown:
@@ -959,6 +961,8 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     if (_shouldIgnorePlayPauseAfterRecentSkip) {
       return;
     }
+    // Only the app itself leaves out the fade. The group says when to start, so everyone does at the same moment.
+    if (!disableFade && _steersGroup) return SyncPlayService.askPlay(play);
     playRequests.add(null);
     _fallingAsleep = false;
     if (_connection.parked) {
@@ -974,6 +978,9 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       return _player.play();
     }
   }
+
+  /// Whether what the listener does here is for their Listen Together group. Karaoke is this device's own.
+  bool get _steersGroup => SyncPlayService.steersGroup && !karaokeActive;
 
   /// For a button pressed with no current song: waits for the saved queue to be restored. Whether there is something to
   /// play now, and the press still stands.
@@ -1063,10 +1070,14 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
 
   @override
   Future<void> pause({bool disableFade = false, PauseBy by = PauseBy.listener, String? cause}) async {
+    // The app itself leaves out the fade, or says who or what it's for.
+    final forGroup = !disableFade && by == PauseBy.listener && cause == null && _steersGroup;
     cause ??= pauseCause(StackTrace.current);
     // A headset's trailing pause just after a skip is ignored, so it isn't reported as one asked for.
     final ignored = _shouldIgnorePlayPauseAfterRecentSkip;
     if (!ignored) _requestPause(by);
+    // It goes quiet here at once, whether or not the group can be reached.
+    if (!ignored && forGroup) unawaited(SyncPlayService.askPause());
     await CrossfadeService.interruptTempoMatching();
     _audioServiceBackgroundTaskLogger.info(
       "pause() start: by $cause, disableFade=$disableFade, playing=${_player.playing}, fadeDirection=${fadeState.value.fadeDirection}, currentIndex=${_player.currentIndex}, position=${_player.position}",
@@ -1294,6 +1305,10 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       "skipToPrevious() start: forceSkip=$forceSkip, playing=${_player.playing}, fadeDirection=${fadeState.value.fadeDirection}, hasPrevious=${_player.hasPrevious}, loopMode=${_player.loopMode}, currentIndex=${_player.currentIndex}, position=${_player.position}",
     );
     _lastSkipCommandAt = DateTime.now();
+    if (_steersGroup) {
+      if (!forceSkip && playbackPosition.inSeconds >= 5 || _neighbour(-1) == null) return seek(Duration.zero);
+      return SyncPlayService.askPrevious(() => skipToPrevious(forceSkip: true));
+    }
     bool doSkip = true;
     final navigation = _beginNavigation(PlaybackNavigationKind.previous);
 
@@ -1662,6 +1677,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
           )
         : null;
     try {
+      if (userInitiated && _steersGroup) unawaited(SyncPlayService.askSeek(position));
       await _seek(position);
     } catch (e) {
       _audioServiceBackgroundTaskLogger.severe(e);
@@ -2388,7 +2404,8 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       } else {
         final trackUri = await _trackUri(queueItem.item, playSessionId: playSessionId);
         final uri = await RollingReserveService.source(queueItem.baseItemId.raw, queueItem.id, trackUri);
-        return AudioSource.uri(uri, tag: queueItem);
+        final smaller = await _mobileUri(queueItem, playSessionId: playSessionId);
+        return AudioSource.uri(smaller == null ? uri : uri.replace(fragment: smaller), tag: queueItem);
         // if (queueItem.item.extras!["shouldTranscode"] == true) {
         //   return HlsAudioSource(trackUri, tag: queueItem);
         // } else {
@@ -2407,7 +2424,21 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     }
   }
 
-  Future<Uri> _trackUri(MediaItem mediaItem, {String? playSessionId}) async {
+  /// What to add to a song's address for the player to stream it smaller on mobile data, or null for the same anywhere.
+  Future<String?> _mobileUri(FinampQueueItem item, {String? playSessionId}) async {
+    final mobile = StreamingQuality.mobile;
+    if (mobile == null) return null;
+    final session = playSessionId ?? item.item.extras!["playSessionId"] as String? ?? "";
+    final uri = await _trackUri(item.item, playSessionId: session, quality: mobile);
+    final kept = await RollingReserveService.keptFile(
+      item.baseItemId.raw,
+      hls: item.item.extras!["shouldTranscode"] == true,
+    );
+    return StreamingQuality.fragment(uri, session: session, kept: kept?.path);
+  }
+
+  /// The address [mediaItem] streams from: as it was queued, or at [quality].
+  Future<Uri> _trackUri(MediaItem mediaItem, {String? playSessionId, StreamingQuality? quality}) async {
     final finampUserHelper = GetIt.instance<FinampUserHelper>();
     // When creating the MediaItem (usually in AudioServiceHelper), we specify
     // whether or not to transcode. We used to pull from FinampSettings here,
@@ -2427,28 +2458,30 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     // // indicate which play session this stream belongs to, this will be referenced when reporting playback progress
     // queryParameters["PlaySessionId"] = _order.id; //!!! this currently breaks transcoding for some reason
 
-    if (mediaItem.extras!["shouldTranscode"] as bool) {
+    if (quality != null || mediaItem.extras!["shouldTranscode"] as bool) {
+      final format = quality?.format ?? FinampSettingsHelper.finampSettings.transcodingStreamingFormat;
       builtPath.addAll(["Audio", mediaItem.extras!["itemJson"]["Id"] as String, "main.m3u8"]);
 
       queryParameters.addAll({
-        "audioCodec": FinampSettingsHelper.finampSettings.transcodingStreamingFormat.codec,
+        "audioCodec": format.codec,
         "playSessionId": playSessionId ?? mediaItem.extras!["playSessionId"] as String? ?? "",
         // Ideally we'd switch between 44.1/48kHz depending on the source is,
         // realistically it doesn't matter too much
         // default to 44100, only use 48000 for opus because opus doesn't support 44100
-        "audioSampleRate": FinampSettingsHelper.finampSettings.transcodingStreamingFormat.sampleRate.toString(),
-        "segmentContainer": FinampSettingsHelper.finampSettings.transcodingStreamingFormat.container,
+        "audioSampleRate": format.sampleRate.toString(),
+        "segmentContainer": format.container,
       });
 
-      if (!FinampSettingsHelper.finampSettings.transcodingStreamingFormat.lossless) {
-        queryParameters.addAll({"audioBitRate": FinampSettingsHelper.finampSettings.transcodeBitrate.toString()});
+      if (!format.lossless) {
+        final bitrate = quality?.bitrate ?? FinampSettingsHelper.finampSettings.transcodeBitrate;
+        queryParameters.addAll({"audioBitRate": bitrate.toString()});
       }
 
       if (FinampSettingsHelper.finampSettings.multichannelHandlingSetting ==
               MultichannelHandlingSetting.stereoDownmixAll ||
           (FinampSettingsHelper.finampSettings.multichannelHandlingSetting ==
                   MultichannelHandlingSetting.stereoDownmixLossy &&
-              FinampSettingsHelper.finampSettings.transcodingStreamingFormat.codec != "flac")) {
+              format.codec != "flac")) {
         queryParameters.addAll({"maxAudioChannels": "2"});
       }
     } else {

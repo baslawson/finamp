@@ -749,8 +749,10 @@ def create_app(hub):
         with hub.store.connect() as db:
             rows = db.execute("SELECT * FROM health ORDER BY CASE state WHEN 'healthy' THEN 1 ELSE 0 END,checked DESC LIMIT 500").fetchall()
             counts = dict(db.execute('SELECT state,COUNT(*) FROM health GROUP BY state'))
-        details = {song_id(item['Id']): hub.jellyfin.brief(item) for item in
-            hub.jellyfin.items(user.id, ids=[row['id'] for row in rows], limit=500)}
+        ids = [row['id'] for row in rows]
+        # 500 in one address is more than Jellyfin takes.
+        details = {song_id(item['Id']): hub.jellyfin.brief(item) for start in range(0, len(ids), 200)
+            for item in hub.jellyfin.items(user.id, ids=ids[start:start + 200], limit=200)}
         return {'counts': counts, 'items': [{**dict(row), 'song': details[row['id']]} for row in rows if row['id'] in details]}
 
     @app.get('/api/jobs')

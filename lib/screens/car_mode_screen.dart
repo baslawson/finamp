@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:finamp/components/album_image.dart';
 import 'package:finamp/components/favorite_button.dart';
 import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/services/current_track_metadata_provider.dart';
 import 'package:finamp/services/music_player_background_task.dart';
+import 'package:finamp/services/screen_wakelock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,13 +14,30 @@ import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
 import 'package:get_it/get_it.dart';
 
 /// A simple player with big buttons that are easy to hit while driving.
-class CarModeScreen extends ConsumerWidget {
+class CarModeScreen extends ConsumerStatefulWidget {
   const CarModeScreen({super.key});
 
   static const routeName = "/carmode";
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<CarModeScreen> createState() => _CarModeScreenState();
+}
+
+class _CarModeScreenState extends ConsumerState<CarModeScreen> {
+  @override
+  void initState() {
+    super.initState();
+    unawaited(keepScreenOn(true, by: this));
+  }
+
+  @override
+  void dispose() {
+    unawaited(keepScreenOn(false, by: this));
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final player = GetIt.instance<MusicPlayerBackgroundTask>();
     final track = ref.watch(currentTrackProvider).valueOrNull?.baseItem;
     final colors = Theme.of(context).colorScheme;

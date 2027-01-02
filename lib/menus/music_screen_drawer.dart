@@ -133,6 +133,15 @@ class MusicScreenDrawer extends ConsumerWidget {
                           ],
                         ),
                       ),
+                      ListTile(
+                        leading: const Padding(
+                          padding: EdgeInsets.only(left: 2.0, right: 12.0),
+                          child: Icon(Icons.settings, size: 20.0),
+                        ),
+                        title: Text(context.l10n.settings, style: const TextStyle(fontSize: 15.0)),
+                        onTap: () => Navigator.of(context).pushNamed(SettingsScreen.routeName),
+                        dense: true,
+                      ),
                       const OfflineModeSwitchListTile(),
                       const OfflineModeStatusLabel(),
                       for (final group in sideMenuGroups(context.l10n)) ...[
@@ -192,15 +201,6 @@ class MusicScreenDrawer extends ConsumerWidget {
                               ),
                               title: Text(AppLocalizations.of(context)!.logs, style: TextStyle(fontSize: 15.0)),
                               onTap: () => Navigator.of(context).pushNamed(LogsScreen.routeName),
-                              dense: true,
-                            ),
-                            ListTile(
-                              leading: const Padding(
-                                padding: EdgeInsets.only(right: 16),
-                                child: Icon(Icons.settings, size: 20.0),
-                              ),
-                              title: Text(AppLocalizations.of(context)!.settings, style: TextStyle(fontSize: 15.0)),
-                              onTap: () => Navigator.of(context).pushNamed(SettingsScreen.routeName),
                               dense: true,
                             ),
                           ],

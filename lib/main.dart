@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:finamp/services/quick_actions_service.dart';
+import 'package:finamp/services/streaming_quality.dart';
 import 'package:finamp/screens/mixes_settings_screen.dart';
 import 'package:finamp/screens/offline_reserve_screen.dart';
 import 'package:finamp/screens/songs_to_leave_out_screen.dart';
@@ -580,6 +582,7 @@ Future<void> _setupPlaybackServices() async {
   // Neither needs the other, and the services started below need neither straight away.
   await Future.wait([DeviceSoundProfiles.initialize(), ListeningPreferences.ensureLoaded()]);
   HomeWidgetService.start(audioHandler);
+  StreamingQuality.start();
   unawaited(DjTransitionService.initialize());
   unawaited(NightModeService.initialize());
   unawaited(CrossfadeService.initialize());
@@ -1036,6 +1039,21 @@ class _FinampState extends State<Finamp> with WindowListener {
       // Also see _hasInitialPlayLink in QueueService
       case "play":
         switch (uri.pathSegments) {
+          case ["shuffle"]:
+            await GlobalSnackbar.trying(
+              () => GetIt.instance<AudioServiceHelper>().shuffleAll(
+                onlyShowFavorites: FinampSettingsHelper.finampSettings.onlyShowFavorites,
+              ),
+            );
+          case ["rightnow"]:
+            if (state.mounted) {
+              await GlobalSnackbar.trying(
+                () => QuickActionsService.handleAction(
+                  QuickActionConfig(action: FinampQuickActions.rightNow),
+                  state.context,
+                ),
+              );
+            }
           case ["surprisemix"]:
             await GetIt.instance<AudioServiceHelper>().startSurpriseMeMix();
           case [String itemId]:

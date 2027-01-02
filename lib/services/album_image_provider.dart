@@ -111,7 +111,9 @@ albumImageProvider = Provider.autoDispose.family<AlbumImageInfo, AlbumImageReque
     if (offline) {
       imageUrl = null;
     } else if (request.fullQuality) {
-      imageUrl = jellyfinApiHelper.getImageUrl(item: request.item, quality: null, format: null);
+      // No larger than it's shown: an original can be many megabytes.
+      final side = artworkToFetch();
+      imageUrl = jellyfinApiHelper.getImageUrl(item: request.item, maxWidth: side, maxHeight: side);
     } else {
       imageUrl = jellyfinApiHelper.getImageUrl(
         item: request.item,
@@ -204,6 +206,18 @@ ImageProvider artworkFromFile(File file, AlbumImageRequest request, {int? fullLi
 int fullArtworkLimit() => artworkLimit(
   displays: [for (final display in PlatformDispatcher.instance.displays) (display.size, display.devicePixelRatio)],
   views: [for (final view in PlatformDispatcher.instance.views) view.physicalSize],
+  appPixels: !kIsWeb && Platform.isLinux,
+);
+
+/// The longest side a full-quality cover is fetched at, in pixels: it's never shown larger than the shorter side of the
+/// screen.
+@visibleForTesting
+int artworkToFetch() => artworkLimit(
+  displays: [
+    for (final display in PlatformDispatcher.instance.displays)
+      (Size.square(display.size.shortestSide), display.devicePixelRatio),
+  ],
+  views: [for (final view in PlatformDispatcher.instance.views) Size.square(view.physicalSize.shortestSide)],
   appPixels: !kIsWeb && Platform.isLinux,
 );
 

@@ -13,7 +13,7 @@ Working notes for this fork. This repository is public: no server addresses, acc
 - **GitHub Actions doesn't run for this repository** (since 1.6.103, and still so for 1.6.118). Pushing the tag started nothing, and starting it by hand answered "Actions has been disabled for this repository", although the settings say it's on. The reason has to be looked up in the repository's Actions tab or GitHub's email. Until then releases are tested, built, signed and published from the devbox, and the clean-up of old releases that the workflow does isn't happening.
 - Leave a blank line after a commit's subject. `03a86560` has none, so its first paragraph became part of the title; its notes were put on the release page by hand.
 - Never leave a notes-only commit directly before a `Release` commit: its message would become the release notes.
-- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,328 tests on 2027-01-02). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 288 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
+- Flutter is at `~/flutter/bin` on the devbox. `flutter test` takes about 2 minutes (2,417 tests on 2027-01-02). If screen tests all fail on `ink_sparkle.frag`, delete `build/unit_test_assets` and run one test alone first: several runs at once can spoil it after a package update. The analyzer's 289 Python tests run from `analyzer/.venv`. Debian 12's own `fpcalc` (1.5.1) exits with 3 on every file, which fails 7 landmark tests there: put a wrapper that ignores it first on the `PATH`.
 
 ## Servers
 
@@ -38,6 +38,33 @@ Not done yet:
 - Tugtainer's settings haven't been checked. They're in its main instance, which needs a login. Since 7 November its agent has only listed containers and inspected images, never updated one. With Jellyfin pinned, this only matters for the other containers.
 - The lyrics plugin gets many rate-limit replies (HTTP 429) from LRCLIB. They're harmless.
 - One add-to-playlist failed on 8 November with a database error (`FOREIGN KEY constraint failed`). It hasn't happened again.
+
+## 1.6.119: smoother everyday use (2027-01-02)
+
+The analyzer's Audio health page needed a fix too (see 7). **On the server since 2027-01-02** (image `finamp-analyzer:runtime-20270102`, the previous one with only `hub.py` replaced). Jellyfin answered 500 songs at once with HTTP 414, and 200 work. To go back: `compose.yaml.before-health-list`, with image `runtime-20261231`.
+
+1. **Going on after you leave the app** (`background_work.dart`, `BackgroundWorkService.kt`): downloading an app update and adding downloads go on when the app is left, with a notification that shows how far it is. Android takes an app's network away 5 seconds after it leaves the screen otherwise. A download that lost its connection is taken up when the app is back. The message that blamed a phone setting for that is gone.
+2. **Less mobile data** (`streaming_quality.dart`, `MobileStream.java`): "Quality on mobile data" under Transcoding, Android only, "no difference" until it's set. Each song is queued with both addresses (the smaller one after the `#`), and the player chooses when it starts to load a song, so a queue needs no change when the phone leaves the Wi-Fi. It chooses again when a song is played another time, except for one song on repeat, which is loaded again while it still plays. A song that's downloaded or kept plays as it is. The quality label in the player follows what was chosen. Covers in the player load at the size of the screen's shorter side instead of the original.
+3. **Finding things:** "Add to playlist" has "New playlist" first, then the last used playlists, and a search box from 8 playlists on (`recent_playlists.dart`). Playlists have a search box of their own. Library search finds artist and title together, and falls back on the server's spelling.
+4. **Fewer dead ends:** Play, Shuffle, taps and swipes say so when they fail (`GlobalSnackbar.trying`), and a swipe only says it's done once it is. Clearing the queue and removing a song have Undo (`clearQueueUndoably`, `removeUndoably`). Playlists, albums, artists, genres and searches that can't load show why, with Retry (`load_failed.dart`).
+5. **Menus:** the song menu has the common entries on top and the rest in groups, one open at a time (`menu_group_entry.dart`). Settings is at the top of the side menu. Radio's page has an on/off switch first, then the stations. Tapping a smart playlist plays it; the pencil edits it, and leaving with changes asks first.
+6. **For you** (`for_you_service.dart`): a row on Home with two mixes of 40 songs, made once a week from Monday and kept in `for_you.json`, for each account its own. "Old favorites" were played at least 3 times or are favorites, and not for 60 days. "New to you" were never played: what the analyzer says sounds like the songs played most lately, filled up from the top genres. A mix of fewer than 15 songs isn't shown. It can be hidden on the row itself and in the Home screen settings. Holding the app's icon offers Shuffle all, Right now, Search and Downloads (`AppShortcuts.kt`), and there's a quick settings tile for play and pause (`PlaybackTileService.kt`).
+7. **Less used features:**
+   - Songs on compilations are logged and scrobbled under their own artist. Older "Various Artists" listens count as no artist. Ordinary albums are still scrobbled under the album's artist.
+   - Listen Together: play, pause, seek and previous go to the group while its queue plays here. Without an answer in 5 seconds they happen on this device only, and a message says so. What the app does by itself stays local (`SyncPlayService.locally`).
+   - The screen stays on in car mode, and leaving car mode, running, the visualizer or karaoke no longer cancels "keep screen on" (`keepScreenOn(by:)`).
+   - A party can start with only the server hub's link. The quiz scrolls in landscape and with large text. Sleep sounds do what was pressed last. Importing a playlist reads files saved as Latin-1, and says when a Spotify link stopped at 100 songs.
+   - Other Jellyfin apps can set volume, mute, repeat and shuffle here, and are only told of commands that work.
+   - One listen that ListenBrainz refuses no longer holds up the rest. Concerts of other artists are found when one lookup fails. "On this day" works around New Year.
+   - Filters "Downloaded" and "Unplayed" work in a playlist, and a genre mix starts without the genres of the one before.
+   - Analyzer (`hub.py`): Audio health asks Jellyfin for 200 songs at a time. All at once gave an error on a large library.
+8. **Translations:** about 5,500 texts from upstream, with Galician and Slovak new.
+
+`finamp_models.g.dart` was edited by hand again for field 163 (`mobileBitrate`).
+
+Checked by Codex and a second reviewer. They found, and it was fixed: the stream chosen only once per song, kept songs ignored when converting, mixes made from everyone's listening on the phone, a listen from before the clock was set right lost, Undo not saved while paused, a tick lost while searching playlists, and confirmations when nothing was added. Left as it is: with songs kept ahead, one that was being saved while it played on Wi-Fi can come in full size once if the phone then switches to mobile data (`queue_reserve_cache.dart` `_selection`).
+
+Without a test: the song menu's groups, Radio's switch, everything in Kotlin except that it compiles (shortcuts, the tile, the notification), and which stream the player really takes on mobile data.
 
 ## 1.6.118: alarm after a restart, sync and accounts (2027-01-02)
 
@@ -367,6 +394,7 @@ Reviews: Codex and an independent agent reviewed it and rechecked the fixes. All
 
 ## To check next
 
+- **1.6.119 on the phone:** start an app update or a playlist download and leave the app: a notification should show how far it is, and it should finish. Set "Quality on mobile data" under Transcoding, switch Wi-Fi off and look at the quality label at the next song, then back on Wi-Fi. Hold the app's icon and try all four. Add the quick settings tile and use it with the app closed. Clear the queue while it plays and press Undo. Look at the song menu, the side menu and Radio's page. Listen Together on two devices: pause, seek and previous on one should reach the other.
 - **1.6.118 on the phone:** open the app once after the update, set an alarm ten minutes ahead, restart the phone and leave it locked: it should ring with the phone's own alarm sound. With the crossfade off, play quiet and loud songs after each other, also with repeat one and after skipping: each should start at its own volume. Swipe the app away and press Next on the widget. With a second account on the phone: its Smart playlists and Saved queues should show nothing new of the first one's.
 - **1.6.117 on the phone:** an alarm with an AI mix, how soon songs start at home and on mobile data, a run with Radio on, and the car's lists in offline mode.
 - **1.6.116 on the phone:** tap a song far down in the Songs tab: that one should play. In Radio controls, tap "More like this" in airplane mode: the queue should stay. Connect headphones with a sound profile, change the DJ's volume and disconnect: your own setting should be back, and theirs again when they reconnect. Add the stats widget and look at it after midnight without opening Finamp+. Listen Together on two devices: let a song end, and both should go on to the next one together.

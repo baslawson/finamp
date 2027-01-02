@@ -38,17 +38,40 @@ class OnThisDayService {
 
   static String _dayKey(DateTime now) => "${now.year}-${now.month}-${now.day}";
 
-  /// Whether [time] is within [windowDays] of [now]'s date in [time]'s (earlier) year.
-  static bool isAround(DateTime time, DateTime now, int windowDays) {
-    if (time.year >= now.year) return false;
-    final anniversary = DateTime(time.year, now.month, now.day);
-    final day = DateTime(time.year, time.month, time.day);
-    return day.difference(anniversary).inDays.abs() <= windowDays;
+  /// The year in which [now]'s date was nearest to [time], and how many days apart they are. Around New Year that can
+  /// be the year before or after [time]'s own.
+  static ({int year, int days}) _nearest(DateTime time, DateTime now) {
+    // Days of 24 hours, also when the clocks change.
+    final day = DateTime.utc(time.year, time.month, time.day);
+    return [
+      for (final year in [time.year, time.year - 1, time.year + 1])
+        (year: year, days: day.difference(DateTime.utc(year, now.month, now.day)).inDays.abs()),
+    ].reduce((a, b) => b.days < a.days ? b : a);
   }
 
-  /// Groups [plays] by year (most recent first) and song (most played first).
-  static List<OnThisDayYear> group(List<({DateTime time, String title, String artist, String? trackId})> plays) {
-    final byYear = groupBy(plays, (play) => play.time.year);
+  /// Whether [time] is within [windowDays] of [now]'s date in an earlier year.
+  static bool isAround(DateTime time, DateTime now, int windowDays) {
+    final (:year, :days) = _nearest(time, now);
+    return year < now.year && days <= windowDays;
+  }
+
+  /// Whether a play says who the song is by: old listens to compilations, and scrobbles of them, don't.
+  static bool _knows(String artist) => artist.isNotEmpty && !ListenEntry.isVariousArtists(artist);
+
+  /// Groups [plays] by year (most recent first) and song (most played first). With [now] that's the year in which its
+  /// date was nearest.
+  static List<OnThisDayYear> group(
+    List<({DateTime time, String title, String artist, String? trackId})> plays, {
+    DateTime? now,
+  }) {
+    final byYear = groupBy(plays, (play) => now == null ? play.time.year : _nearest(play.time, now).year);
+    // The same play can come from several places, and only some of them may know the artist.
+    final artists = {
+      for (final play in plays)
+        if (_knows(play.artist)) LibraryMatcher.normalizeTitle(play.title): play.artist,
+    };
+    String artistOf(String title, String artist) =>
+        _knows(artist) ? artist : artists[LibraryMatcher.normalizeTitle(title)] ?? artist;
     return [
       for (final year in byYear.keys.sorted((a, b) => b.compareTo(a)))
         (
@@ -56,11 +79,12 @@ class OnThisDayService {
           songs: [
             for (final same in groupBy(
               byYear[year]!,
-              (play) => "${LibraryMatcher.normalizeTitle(play.title)}|${play.artist.toLowerCase()}",
+              (play) =>
+                  "${LibraryMatcher.normalizeTitle(play.title)}|${artistOf(play.title, play.artist).toLowerCase()}",
             ).values)
               (
                 title: same.first.title,
-                artist: same.first.artist,
+                artist: artistOf(same.first.title, same.first.artist),
                 trackId: same.map((play) => play.trackId).nonNulls.firstOrNull,
                 plays: same.length,
               ),
@@ -70,19 +94,20 @@ class OnThisDayService {
   }
 
   /// Everything played around today in earlier years, from all sources. Cached for the day.
-  static Future<({List<OnThisDayYear> years, bool widened})> load({DateTime? now}) async {
+  /// Not [complete] when one of them couldn't be asked just now.
+  static Future<({List<OnThisDayYear> years, bool widened, bool complete})> load({DateTime? now}) async {
     now ??= DateTime.now();
     final cached = _cache;
     final user = GetIt.instance<FinampUserHelper>().currentUserId;
     if (cached != null && cached.day == _dayKey(now) && cached.user == user) {
-      return (years: cached.years, widened: cached.widened);
+      return (years: cached.years, widened: cached.widened, complete: true);
     }
     var complete = true;
     void failed() => complete = false;
 
     Future<List<({DateTime time, String title, String artist, String? trackId})>> collect(int windowDays) async {
       final sources = await Future.wait([
-        _fromLog(now!, windowDays),
+        _fromLog(now!, windowDays, failed),
         _fromListenBrainz(now, windowDays, failed),
         _fromLastFm(now, windowDays, failed),
         _fromPlaybackReporting(now, windowDays, failed),
@@ -96,10 +121,10 @@ class OnThisDayService {
       widened = true;
       plays = await collect(widerWindowDays);
     }
-    final years = group(plays);
+    final years = group(plays, now: now);
     // Without a connection there can be more to it, so it's asked again next time.
     if (complete) _cache = (day: _dayKey(now), user: user, years: years, widened: widened);
-    return (years: years, widened: widened);
+    return (years: years, widened: widened, complete: complete);
   }
 
   /// Whether a service that answered [status] can still give its part later, unlike one that refuses or doesn't have it.
@@ -108,6 +133,7 @@ class OnThisDayService {
   static Future<List<({DateTime time, String title, String artist, String? trackId})>> _fromLog(
     DateTime now,
     int windowDays,
+    void Function() failed,
   ) async {
     try {
       final account = ListeningLogService.shortFor(ListeningLogService.account());
@@ -119,6 +145,7 @@ class OnThisDayService {
       ];
     } catch (e) {
       _logger.info("Couldn't read the listening log: $e");
+      failed();
       return [];
     }
   }
@@ -249,11 +276,12 @@ class OnThisDayService {
             return "'${day.month.toString().padLeft(2, "0")}-${day.day.toString().padLeft(2, "0")}'";
           }(),
       ];
+      final last = DateTime(now.year - 1, now.month, now.day + windowDays + 1).toIso8601String().substring(0, 10);
       final query =
           "SELECT ItemId, DateCreated FROM PlaybackActivity WHERE ItemType = 'Audio' "
           "AND UserId = '${user.id.replaceAll("-", "")}' "
           "AND strftime('%m-%d', DateCreated) IN (${days.join(",")}) "
-          "AND DateCreated < '${now.year}-01-01' ORDER BY DateCreated DESC LIMIT 2000";
+          "AND DateCreated < '$last' ORDER BY DateCreated DESC LIMIT 2000";
       final base = user.baseURL.endsWith("/") ? user.baseURL : "${user.baseURL}/";
       final response = await http
           .post(
@@ -285,7 +313,7 @@ class OnThisDayService {
             (
               time: play.time,
               title: item.name ?? "",
-              artist: item.albumArtist ?? item.artists?.firstOrNull ?? "",
+              artist: ListenEntry.artistOf(item).name ?? "",
               trackId: item.id.raw,
             ),
       ];
@@ -328,8 +356,10 @@ class OnThisDayService {
 
   /// Plays [songs] (or everything from today in earlier years). Returns false when there's nothing to play.
   static Future<bool> play({List<PastPlay>? songs, required String name}) async {
-    final all = songs ?? [for (final year in (await load()).years) ...year.songs]
+    final found = songs == null ? await load() : null;
+    final all = songs ?? [for (final year in found!.years) ...year.songs]
       ..sort((a, b) => b.plays.compareTo(a.plays));
+    if (all.isEmpty && found?.complete == false) throw http.ClientException("Couldn't look up the listening history");
     if (all.isEmpty) return false;
     final tracks = await resolve(all);
     if (tracks.isEmpty) return false;

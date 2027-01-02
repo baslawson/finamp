@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'package:collection/collection.dart';
 import 'package:finamp/services/artist_spacing.dart';
 import 'package:finamp/models/finamp_models.dart';
+import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/scrobble_service.dart';
 import 'package:finamp/services/listening_preferences.dart';
 import 'package:finamp/services/radio_preferences.dart';
@@ -22,21 +23,22 @@ class ListenEntry {
     required this.listened,
     required this.trackId,
     required this.track,
-    this.artistId,
-    this.artist,
+    String? artistId,
+    String? artist,
     this.albumId,
     this.album,
     this.genres = const [],
     this.excludedFromLearning = false,
     this.account,
-  });
+  }) : _artistId = artistId,
+       _artist = artist;
 
   final DateTime time;
   final Duration listened;
   final String trackId;
   final String track;
-  final String? artistId;
-  final String? artist;
+  final String? _artistId;
+  final String? _artist;
   final String? albumId;
   final String? album;
   final List<String> genres;
@@ -44,6 +46,26 @@ class ListenEntry {
 
   /// Short for the server and account it was with. Unknown for listens from before that was kept.
   final String? account;
+
+  /// Who it's by: the album's artist, or the song's own on a compilation. Listens from before that was told apart say
+  /// "Various Artists", which is nobody.
+  String? get artist => isVariousArtists(_artist) ? null : _artist;
+  String? get artistId => isVariousArtists(_artist) ? null : _artistId;
+
+  static bool isVariousArtists(String? name) => name?.trim().toLowerCase() == "various artists";
+
+  /// Who [track] is logged by.
+  static ({String? name, String? id}) artistOf(BaseItemDto track) {
+    final album = track.albumArtists?.firstOrNull;
+    if (!isVariousArtists(track.albumArtist ?? album?.name)) {
+      return (
+        name: track.albumArtist ?? track.artists?.firstOrNull,
+        id: album?.id.raw ?? track.artistItems?.firstOrNull?.id.raw,
+      );
+    }
+    final name = track.artists?.firstWhereOrNull((name) => name.trim().isNotEmpty && !isVariousArtists(name));
+    return (name: name, id: track.artistItems?.firstWhereOrNull((artist) => artist.name == name)?.id.raw);
+  }
 
   factory ListenEntry.fromJson(Map<String, dynamic> json) => ListenEntry(
     time: DateTime.fromMillisecondsSinceEpoch(json["t"] as int),
@@ -64,8 +86,8 @@ class ListenEntry {
     "ms": listened.inMilliseconds,
     "id": trackId,
     "n": track,
-    if (artistId != null) "arId": artistId,
-    if (artist != null) "ar": artist,
+    if (_artistId != null) "arId": _artistId,
+    if (_artist != null) "ar": _artist,
     if (albumId != null) "alId": albumId,
     if (album != null) "al": album,
     if (genres.isNotEmpty) "g": genres,
@@ -124,14 +146,15 @@ class ListeningLogService {
     if (played < minimumListen) return null;
     final base = historyItem.item.baseItem;
     final total = base.runTimeTicksDuration();
+    final artist = ListenEntry.artistOf(base);
     return ListenEntry(
       time: historyItem.startTime,
       // Wall time includes pauses, so never count more than the track length.
       listened: total != null && played > total ? total : played,
       trackId: base.id.raw,
       track: base.name ?? "",
-      artistId: base.albumArtists?.firstOrNull?.id.raw ?? base.artistItems?.firstOrNull?.id.raw,
-      artist: base.albumArtist ?? base.artists?.firstOrNull,
+      artistId: artist.id,
+      artist: artist.name,
       albumId: base.albumId?.raw,
       album: base.album,
       genres: base.genres ?? const [],

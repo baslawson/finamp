@@ -44,7 +44,7 @@ class _VisualizerState extends ConsumerState<_Visualizer> with SingleTickerProvi
   void initState() {
     super.initState();
     unawaited(SpectrumReader.setEnabled(true));
-    unawaited(keepScreenOn(true));
+    unawaited(keepScreenOn(true, by: this));
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
     _ticker = createTicker((_) => _poll())..start();
     _scheduleHide();
@@ -55,7 +55,7 @@ class _VisualizerState extends ConsumerState<_Visualizer> with SingleTickerProvi
     _ticker.dispose();
     _hideInfo?.cancel();
     unawaited(SpectrumReader.setEnabled(false));
-    unawaited(keepScreenOn(false));
+    unawaited(keepScreenOn(false, by: this));
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     super.dispose();
   }

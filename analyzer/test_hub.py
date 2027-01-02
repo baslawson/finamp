@@ -776,6 +776,15 @@ class HubTests(unittest.TestCase):
         self.source.write_bytes(b'changed')
         self.assertEqual(self.api('GET', '/blocked').json()['ids'], [])
 
+    def test_health_list_asks_jellyfin_for_at_most_200_songs_at_once(self):
+        ids = [f'{number:032x}' for number in range(405)]
+        self.items = [{**self.items[0], 'Id': value} for value in ids]
+        with self.hub.store.connect() as db:
+            db.executemany('INSERT INTO health(id,revision,state,warnings,checked) VALUES(?,?,?,?,?)',
+                [(value, 'r', 'broken', 0, 1) for value in ids])
+        self.assertEqual(len(self.api('GET', '/health').json()['items']), 405)
+        self.assertEqual([len(call.kwargs['ids']) for call in self.jf.items.call_args_list], [200, 200, 5])
+
     def test_paths_cannot_escape_music_or_cache(self):
         jf = Jellyfin('', '', [('/media', str(self.music))], '')
         self.assertEqual(jf.path({'Path': '/media/song.wav'}), self.source)

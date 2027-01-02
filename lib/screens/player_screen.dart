@@ -273,7 +273,7 @@ class _PlayerScreenContent extends ConsumerWidget {
                 actions: [
                   IconButton(
                     tooltip: context.l10n.djVoice,
-                    icon: const Icon(TablerIcons.radio),
+                    icon: const Icon(Icons.record_voice_over),
                     onPressed: () => showDjVoiceMenu(context),
                   ),
                 ],

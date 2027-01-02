@@ -111,13 +111,14 @@ class _Queue extends Fake implements QueueService {
   }
 
   @override
-  Future<void> addToNextUp(PlayableSlice slice) async {
+  Future<bool> addToNextUp(PlayableSlice slice) async {
     if (nextUpStarted?.isCompleted == false) nextUpStarted!.complete();
     await nextUpRelease?.future;
     if (failNextUp) throw StateError('native append failed');
     final resolved = await slice.resolve();
     info.nextUp.addAll(resolved.items.map((item) => _queued(item, slice.source)));
     stream.add(info);
+    return true;
   }
 
   @override
@@ -1031,7 +1032,7 @@ void main() {
     await tester.tap(find.text('Save and update Radio'));
     await tester.pumpAndSettle();
     expect((await RadioPreferencesStore.load()).discovery, 75);
-    await tester.scrollUntilVisible(find.byTooltip('Save station'), 250);
+    await tester.scrollUntilVisible(find.byTooltip('Save station'), -250);
     await tester.tap(find.byTooltip('Save station'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextFormField), 'My station');
@@ -1066,7 +1067,7 @@ void main() {
     double shown() => tester.widget<Slider>(find.byType(Slider)).value;
     expect(shown(), 20);
 
-    await tester.scrollUntilVisible(find.text('Mine'), 250);
+    await tester.scrollUntilVisible(find.text('Mine'), -250);
     await tester.runAsync(() async {
       await tester.tap(find.text('Mine'));
       await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -1074,7 +1075,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(queue.info.source.djStationId, id);
     expect((await RadioPreferencesStore.load()).discovery, 20, reason: "which goes to the user's other devices");
-    await tester.scrollUntilVisible(find.byType(Slider), -250);
+    await tester.scrollUntilVisible(find.byType(Slider), 250);
     expect(shown(), 70);
 
     settings.radioEnabled = false;
@@ -1453,6 +1454,26 @@ void main() {
     await PartyService.setAnywhere(true);
     expect(PartyService.relayProblem, PartyRelayProblem.unreachable);
     expect(PartyService.url, local);
+  });
+
+  test('without a network of its own, a party starts with only the link of the server hub', () async {
+    PartyService.findAddress = () async => null;
+    addTearDown(() => PartyService.findAddress = PartyService.localAddress);
+    final hub = _Hub();
+    PartyRelay.connect = () async => hub;
+    expect(await PartyService.start(port: 0), startsWith('https://music.example.com/'));
+    expect(PartyService.running, isTrue);
+    expect((PartyService.localUrl, PartyService.tvUrl), (null, null));
+    // Nobody could join any more.
+    await PartyService.setAnywhere(false);
+    addTearDown(() => PartyService.anywhere = true);
+    expect(PartyService.running, isFalse);
+    expect(hub.calls, contains('DELETE /api/parties/party-0123456789'));
+    await expectLater(PartyService.start(port: 0), throwsA(isA<SocketException>()));
+    PartyService.anywhere = true;
+    PartyRelay.connect = () async => null;
+    await expectLater(PartyService.start(port: 0), throwsA(isA<SocketException>()));
+    expect(PartyService.running, isFalse);
   });
 
   test('a party ended while it was opening on the server hub is ended there too', () async {

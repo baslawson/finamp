@@ -201,6 +201,7 @@ class ConcertService {
     final artists = topArtists(await ListeningLogService.load(forLearning: true), DateTime.now());
     final before = await saved();
     final found = <Concert>[];
+    var failures = 0, answers = 0;
     for (final artist in artists) {
       final uri = Uri.parse(_api).replace(
         queryParameters: {
@@ -213,19 +214,30 @@ class ConcertService {
           "size": "20",
         },
       );
-      var response = await http.get(uri).timeout(const Duration(seconds: 15));
-      if (response.statusCode == 429) {
-        await Future<void>.delayed(busyRetry);
-        response = await http.get(uri).timeout(const Duration(seconds: 15));
+      List<Concert>? concerts;
+      var refused = false;
+      try {
+        var response = await http.get(uri).timeout(const Duration(seconds: 15));
+        if (response.statusCode == 429) {
+          await Future<void>.delayed(busyRetry);
+          response = await http.get(uri).timeout(const Duration(seconds: 15));
+        }
+        refused = response.statusCode == 401;
+        if (response.statusCode == 200) {
+          concerts = parse(jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>, artist);
+        } else {
+          _logger.info("Ticketmaster answered ${response.statusCode} for $artist");
+        }
+        answers++;
+        failures = 0;
+      } catch (e) {
+        _logger.info("Couldn't look up $artist", e);
+        // Several in a row, or everyone, is the connection: then there was no check.
+        if (++failures == 3 || answers == 0 && failures == artists.length) rethrow;
       }
-      if (response.statusCode == 401) throw Exception("Ticketmaster didn't accept the API key");
-      if (response.statusCode == 200) {
-        found.addAll(parse(jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>, artist));
-      } else {
-        _logger.info("Ticketmaster answered ${response.statusCode} for $artist");
-        // What was found before still counts.
-        found.addAll(before.where((concert) => concert.artist == artist));
-      }
+      if (refused) throw Exception("Ticketmaster didn't accept the API key");
+      // What was found before still counts.
+      found.addAll(concerts ?? before.where((concert) => concert.artist == artist));
       await Future<void>.delayed(betweenArtists);
     }
     final concerts = {for (final concert in found) concert.id: concert}.values.sortedBy((concert) => concert.date);
@@ -264,7 +276,7 @@ class ConcertService {
 
   static Future<bool> _notify(Concert concert) async {
     try {
-      await _channel.invokeMethod("concert", {
+      final shown = await _channel.invokeMethod<bool>("concert", {
         "id": concert.id.hashCode & 0x7fffffff,
         "title": concert.artist,
         "text": [
@@ -274,7 +286,8 @@ class ConcertService {
         ].where((part) => part.isNotEmpty).join(" · "),
         "url": concert.url,
       });
-      return true;
+      // Not while notifications are off: it's news once they're on.
+      return shown ?? true;
     } catch (e) {
       _logger.warning("Couldn't announce ${concert.name}", e);
       return false;

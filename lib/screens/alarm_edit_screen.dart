@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:finamp/services/recent_playlists.dart';
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/models/finamp_models.dart';
@@ -158,13 +159,7 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> with WidgetsBindingOb
     }
     final picked = await showDialog<BaseItemDto>(
       context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(context.l10n.alarmPickPlaylist),
-        children: [
-          for (final playlist in playlists)
-            SimpleDialogOption(onPressed: () => Navigator.of(context).pop(playlist), child: Text(playlist.name ?? "")),
-        ],
-      ),
+      builder: (context) => _PlaylistPicker(playlists: playlists),
     );
     if (picked == null || !mounted) return;
     await _saveMusic((
@@ -371,4 +366,40 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> with WidgetsBindingOb
       ),
     );
   }
+}
+
+/// Picks one of [playlists], with a box to find it when there are many.
+class _PlaylistPicker extends StatefulWidget {
+  const _PlaylistPicker({required this.playlists});
+
+  final List<BaseItemDto> playlists;
+
+  @override
+  State<_PlaylistPicker> createState() => _PlaylistPickerState();
+}
+
+class _PlaylistPickerState extends State<_PlaylistPicker> {
+  String _find = "";
+
+  @override
+  Widget build(BuildContext context) => SimpleDialog(
+    title: Text(context.l10n.alarmPickPlaylist),
+    children: [
+      if (widget.playlists.length >= 8)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24.0, 0.0, 24.0, 8.0),
+          child: TextField(
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: context.l10n.findPlaylist,
+              prefixIcon: const Icon(Icons.search),
+            ),
+            onChanged: (text) => setState(() => _find = text),
+          ),
+        ),
+      for (final playlist in widget.playlists)
+        if (findsWords(_find, [playlist.name]))
+          SimpleDialogOption(onPressed: () => Navigator.of(context).pop(playlist), child: Text(playlist.name ?? "")),
+    ],
+  );
 }

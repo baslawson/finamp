@@ -3,6 +3,10 @@ import 'dart:math';
 import 'dart:ui';
 
 import 'package:balanced_text/balanced_text.dart';
+import 'package:finamp/services/for_you_service.dart';
+import 'package:finamp/services/app_shortcuts.dart';
+import 'package:finamp/components/HomeScreen/for_you_row.dart';
+import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/components/AlbumScreen/download_button.dart';
 import 'package:finamp/components/Buttons/cta_small.dart';
 import 'package:finamp/components/HomeScreen/home_screen_quick_action_button.dart';
@@ -61,6 +65,7 @@ class _HomeScreenContentState extends ConsumerState<HomeScreenContent>
       unawaited(_refreshSection(section));
     }
     ref.invalidate(UserInfoProviders.userInfoProvider);
+    ref.invalidate(forYouProvider);
   }
 
   Future<void> _refreshSection(HomeScreenSectionConfiguration section) async {
@@ -80,6 +85,7 @@ class _HomeScreenContentState extends ConsumerState<HomeScreenContent>
   Widget build(BuildContext context) {
     super.build(context);
     widget.refresh?.callback = _refresh;
+    unawaited(AppShortcuts.update(context.l10n));
     return RefreshIndicator(
       onRefresh: () async => _refresh(),
       child: CustomScrollView(
@@ -122,7 +128,7 @@ class _HomeScreenContentState extends ConsumerState<HomeScreenContent>
                         label: action.action.getDescription(context),
                         icon: action.action.getIcon(),
                         vertical: button.vertical,
-                        onPressed: () async => QuickActionsService.handleAction(action, context),
+                        onPressed: () => GlobalSnackbar.trying(() => QuickActionsService.handleAction(action, context)),
                         onSecondaryPressed: () => editQuickAction(context, index),
                       );
                     }).toList(),
@@ -132,6 +138,7 @@ class _HomeScreenContentState extends ConsumerState<HomeScreenContent>
             },
           ),
           const SliverPadding(padding: EdgeInsets.only(top: 4.0)),
+          const SliverToBoxAdapter(child: ForYouRow()),
           SliverMainAxisGroup(
             slivers: ref
                 .watch(finampSettingsProvider.homeScreenConfiguration)
@@ -214,18 +221,18 @@ class HomeScreenSection extends ConsumerWidget {
         actions: [
           if (sectionDisplayable is FinampPlayable) ...[
             IconButtonWithSemantics(
-              onPressed: () async {
+              onPressed: () => GlobalSnackbar.trying(() async {
                 final queueService = GetIt.instance<QueueService>();
                 final playable = sectionDisplayable as FinampPlayable;
                 await queueService.startSlicePlayback(
                   await ref.read(getPlayableSliceProvider(item: playable, startingOffset: 0).future),
                 );
-              },
+              }),
               label: AppLocalizations.of(context)!.playButtonLabel,
               icon: TablerIcons.player_play,
             ),
             IconButtonWithSemantics(
-              onPressed: () async {
+              onPressed: () => GlobalSnackbar.trying(() async {
                 final queueService = GetIt.instance<QueueService>();
                 final playable = sectionDisplayable as FinampPlayable;
                 // TODO better shuffling?  need to think about shuffle all versus shuffle first
@@ -234,7 +241,7 @@ class HomeScreenSection extends ConsumerWidget {
                     getPlayableSliceProvider(item: toShuffle(playable), startingOffset: 0).future,
                   )).shuffle(),
                 );
-              },
+              }),
               label: context.l10n.shuffleButtonLabel,
               icon: TablerIcons.arrows_shuffle,
             ),

@@ -1,7 +1,11 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:collection/collection.dart';
+import 'package:finamp/components/load_failed.dart';
+import 'package:finamp/services/library_matcher.dart';
+import 'package:finamp/services/recent_playlists.dart';
 import 'package:finamp/components/AlbumScreen/track_list_tile.dart';
 import 'package:finamp/components/MusicScreen/item_wrapper.dart';
 import 'package:finamp/components/global_snackbar.dart';
@@ -17,7 +21,6 @@ import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/item_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
-import 'package:finamp/services/network_status.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/self_repair.dart';
 import 'package:flutter/material.dart';
@@ -138,28 +141,104 @@ final librarySearchRelatedTracksProvider = FutureProvider.autoDispose.family<Lis
   final artistType = ref.watch(finampSettingsProvider.defaultArtistType);
   final library = GetIt.instance<FinampUserHelper>().currentUser?.currentView;
   final results = await ref.watch(librarySearchProvider((query: query, category: null)).future);
-  return _relatedTracks(results.byCategory, query, isOffline, library, artistType);
+  // Fails with what went wrong itself, which can be told.
+  final [byArtist, related] = await Future.wait([
+    _tracksByArtist(ref, query, isOffline, library, artistType),
+    _relatedTracks(results.byCategory, query, isOffline, library, artistType),
+  ]);
+  return {...byArtist, ...related}.toList();
 });
+
+/// The ways [query] may name an artist and a song, in either order: those with the longest name for the artist first, as
+/// "the beatles" says more than "the".
+@visibleForTesting
+List<({String artist, String title})> artistAndTitle(String query) {
+  final words = query.trim().split(_whitespace).where((word) => !_dash.hasMatch(word)).toList();
+  final longest = min(words.length - 1, 4);
+  // As it's asked for out loud: "bohemian rhapsody by queen".
+  final by = words.lastIndexWhere((word) => word.toLowerCase() == "by");
+  return [
+    if (by > 0 && by < words.length - 1) (artist: words.skip(by + 1).join(" "), title: words.take(by).join(" ")),
+    for (var count = longest; count > 0; count--) ...[
+      (artist: words.take(count).join(" "), title: words.skip(count).join(" ")),
+      (artist: words.skip(words.length - count).join(" "), title: words.take(words.length - count).join(" ")),
+    ],
+  ];
+}
+
+final _dash = RegExp(r"^[-–—]+$");
+
+/// Songs found by their artist and title together, like "queen bohemian".
+Future<List<BaseItemDto>> _tracksByArtist(
+  Ref ref,
+  String query,
+  bool isOffline,
+  BaseItemDto? library,
+  ArtistType artistType,
+) async {
+  final ways = artistAndTitle(query);
+  if (ways.isEmpty) return [];
+  final downloadsService = GetIt.instance<DownloadsService>();
+  try {
+    final artists = await Future.wait([
+      for (final way in ways)
+        isOffline
+            ? _searchOffline(ref, LibrarySearchCategory.artists, way.artist, library?.id, artistType, 3)
+            : _searchOnline(LibrarySearchCategory.artists, way.artist, library, artistType, 3),
+    ]);
+    final wanted = [
+      for (final (index, way) in ways.indexed)
+        for (final artist in artists[index])
+          if (findsWords(way.artist, [artist.name])) (artist: artist, title: way.title),
+    ];
+    final tracks = await Future.wait([
+      for (final (:artist, :title) in wanted.take(4))
+        if (isOffline)
+          downloadsService
+              .getAllTracks(nameFilter: title, relatedTo: artist, viewFilter: library?.id)
+              .then((stubs) => stubs.map((stub) => stub.baseItem).nonNulls.toList())
+        else
+          _searchOnline(LibrarySearchCategory.tracks, title, library, artistType, _relatedTrackLimit, artist: artist),
+    ]);
+    return {for (final found in tracks) ...found.take(_relatedTrackLimit)}.toList();
+  } catch (e) {
+    _librarySearchLogger.warning("Searching by artist and title failed", e);
+    return [];
+  }
+}
 
 Future<List<BaseItemDto>> _searchOnline(
   LibrarySearchCategory category,
   String query,
   BaseItemDto? library,
   ArtistType artistType,
-  int limit,
-) async {
+  int limit, {
+  BaseItemDto? artist,
+}) async {
   final jellyfinApiHelper = GetIt.instance<JellyfinApiHelper>();
-  final items = await jellyfinApiHelper.getItems(
-    // Playlists live outside of music libraries, so search them server-wide.
-    parentItem: category == LibrarySearchCategory.playlists ? null : library,
-    includeItemTypes: category.itemType.jellyfinName,
-    artistType: category == LibrarySearchCategory.artists ? artistType : null,
-    recursive: category != LibrarySearchCategory.genres,
-    searchTerm: query,
-    limit: limit,
-  );
-  return items ?? [];
+  Future<List<BaseItemDto>> search(String term) async =>
+      await jellyfinApiHelper.getItems(
+        // Playlists live outside of music libraries, so search them server-wide.
+        parentItem: category == LibrarySearchCategory.playlists ? null : artist ?? library,
+        libraryFilter: artist == null ? null : library?.id,
+        includeItemTypes: category.itemType.jellyfinName,
+        artistType: category == LibrarySearchCategory.artists
+            ? artistType
+            : artist == null
+            ? null
+            : ArtistType.artist,
+        recursive: category != LibrarySearchCategory.genres,
+        searchTerm: term,
+        limit: limit,
+      ) ??
+      [];
+  final items = await search(query);
+  if (items.isNotEmpty || !_punctuation.hasMatch(query)) return items;
+  // The server keeps "don't" as "don t", and finds it only that way.
+  return search(LibraryMatcher.spellings(query).first);
 }
+
+final _punctuation = RegExp(r"[^\p{L}\p{N}\s]", unicode: true);
 
 Future<List<BaseItemDto>> _searchOffline(
   Ref ref,
@@ -509,22 +588,13 @@ class _LibrarySearchScreenState extends ConsumerState<LibrarySearchScreen> {
   Widget _buildResults(BuildContext context) {
     final request = (query: _query, category: _category);
     final current = ref.watch(librarySearchProvider(request));
-    final relatedTracks = ref.watch(librarySearchRelatedTracksProvider(_query)).valueOrNull ?? [];
+    final related = ref.watch(librarySearchRelatedTracksProvider(_query));
+    final relatedTracks = related.valueOrNull ?? [];
 
     if (current.hasValue) {
       _previousResults = (request, current.requireValue);
     } else if (current.hasError) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            NetworkStatus.isNetworkFailure(current.error)
-                ? context.l10n.connectionFailed
-                : context.l10n.errorLoadingItems,
-            textAlign: TextAlign.center,
-          ),
-        ),
-      );
+      return LoadFailed(error: current.error!, onRetry: () => ref.invalidate(librarySearchProvider(request)));
     }
     final shown = _previousResults;
     if (shown == null) {
@@ -554,7 +624,11 @@ class _LibrarySearchScreenState extends ConsumerState<LibrarySearchScreen> {
           Column(
             children: [
               if (_LyricsSearchTile.fits(shownRequest.query)) _LyricsSearchTile(query: shownRequest.query),
-              Expanded(child: Center(child: Text(context.l10n.noSearchResults))),
+              Expanded(
+                child: Center(
+                  child: related.isLoading ? const CircularProgressIndicator() : Text(context.l10n.noSearchResults),
+                ),
+              ),
             ],
           )
         else

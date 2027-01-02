@@ -45,6 +45,27 @@ class PlayOnService {
   // If the connection retry loop is currently running
   bool retryActive = false;
 
+  /// What other Jellyfin apps are told they can ask for: only what's done below.
+  @visibleForTesting
+  static const supportedCommands = [
+    "Back",
+    "GoHome",
+    "GoToSettings",
+    "DisplayMessage",
+    "SetVolume",
+    "VolumeUp",
+    "VolumeDown",
+    "Mute",
+    "Unmute",
+    "ToggleMute",
+    "SetRepeatMode",
+    "SetShuffleQueue",
+    "SetPlaybackOrder",
+    "PlayState",
+    "Play",
+    "PlayNext",
+  ];
+
   /// How long reconnecting waits for a network before trying anyway: a server on a home network with no
   /// internet can be reachable while the phone or PC reports no connection.
   @visibleForTesting
@@ -140,51 +161,7 @@ class PlayOnService {
             supportsMediaControl: true,
             supportsPersistentIdentifier: true,
             playableMediaTypes: ["Audio"],
-            supportedCommands: [
-              "MoveUp",
-              "MoveDown",
-              "MoveLeft",
-              "MoveRight",
-              "PageUp",
-              "PageDown",
-              "PreviousLetter",
-              "NextLetter",
-              "ToggleOsd",
-              "ToggleContextMenu",
-              "Select",
-              "Back",
-              "TakeScreenshot",
-              "SendKey",
-              "SendString",
-              "GoHome",
-              "GoToSettings",
-              "VolumeUp",
-              "VolumeDown",
-              "Mute",
-              "Unmute",
-              "ToggleMute",
-              "SetVolume",
-              "SetAudioStreamIndex",
-              "SetSubtitleStreamIndex",
-              "ToggleFullscreen",
-              "DisplayContent",
-              "GoToSearch",
-              "DisplayMessage",
-              "SetRepeatMode",
-              "ChannelUp",
-              "ChannelDown",
-              "Guide",
-              "ToggleStats",
-              "PlayMediaSource",
-              "PlayTrailers",
-              "SetShuffleQueue",
-              "PlayState",
-              "PlayNext",
-              "ToggleOsdMenu",
-              "Play",
-              "SetMaxStreamingBitrate",
-              "SetPlaybackOrder",
-            ],
+            supportedCommands: supportedCommands,
           ),
         );
         if (abortConnect) {
@@ -310,6 +287,52 @@ class PlayOnService {
     }
   }
 
+  /// The volume before it went to zero.
+  static double? _beforeMute;
+
+  static void _setVolume(double volume) {
+    final now = _audioHandler.volume;
+    if (volume <= 0 && now > 0) _beforeMute = now;
+    _audioHandler.setVolume(volume.clamp(0.0, 1.0));
+  }
+
+  /// The volume, repeat and shuffle buttons of another Jellyfin app.
+  @visibleForTesting
+  static Future<void> playerCommand(Map<String, dynamic> command) async {
+    final arguments = command['Arguments'] as Map<String, dynamic>? ?? const {};
+    final volume = _audioHandler.volume, muted = volume <= 0;
+    final unmuted = muted ? _beforeMute ?? 1.0 : volume;
+    const step = 0.05;
+    switch (command['Name']) {
+      case "VolumeUp":
+        _setVolume((muted ? _beforeMute ?? 0.0 : volume) + step);
+      case "VolumeDown":
+        _setVolume(volume - step);
+      case "Mute":
+        _setVolume(0);
+      case "Unmute":
+        _setVolume(unmuted);
+      case "ToggleMute":
+        _setVolume(muted ? unmuted : 0);
+      case "SetRepeatMode":
+        final mode = switch (arguments['RepeatMode']) {
+          "RepeatNone" => FinampLoopMode.none,
+          "RepeatAll" => FinampLoopMode.all,
+          "RepeatOne" => FinampLoopMode.one,
+          _ => null,
+        };
+        if (mode != null) _queueService.loopMode = mode;
+      case "SetShuffleQueue":
+      case "SetPlaybackOrder":
+        final order = switch (arguments['ShuffleMode'] ?? arguments['PlaybackOrder']) {
+          "Shuffle" => FinampPlaybackOrder.shuffled,
+          "Sorted" || "Default" => FinampPlaybackOrder.linear,
+          _ => null,
+        };
+        if (order != null) await _queueService.setPlaybackOrder(order);
+    }
+  }
+
   Future<void> _handleMessage(dynamic value) async {
     try {
       _playOnServiceLogger.finest("Received message: $value");
@@ -334,7 +357,7 @@ class PlayOnService {
                 _playOnServiceLogger.info("Server requested a volume adjustment");
 
                 final desiredVolume = request['Data']['Arguments']['Volume'] as String;
-                _audioHandler.setVolume(double.parse(desiredVolume) / 100.0);
+                _setVolume(double.parse(desiredVolume) / 100.0);
                 break;
               case "GoToSettings":
                 _playOnServiceLogger.fine("Server requested to open settings");
@@ -354,6 +377,8 @@ class PlayOnService {
                 _playOnServiceLogger.fine("Server requested to go back");
                 unawaited(GlobalSnackbar.navigatorState?.maybePop());
                 break;
+              default:
+                await playerCommand(request['Data'] as Map<String, dynamic>);
             }
             break;
           case "UserDataChanged":

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -16,6 +17,20 @@ class PlaylistImportScreen extends StatefulWidget {
 
   static const routeName = "/playlistimport";
 
+  /// The text of a file, which older programs save as Latin-1.
+  @visibleForTesting
+  static String decode(List<int> bytes) {
+    try {
+      return utf8.decode(bytes);
+    } on FormatException {
+      return latin1.decode(bytes);
+    }
+  }
+
+  /// Whether [input] is a Spotify link that gave as many songs as those ever do, so there can be more.
+  @visibleForTesting
+  static bool reachedSpotifyLimit(String input, int songs) => songs == 100 && input.contains("open.spotify.com/");
+
   @override
   State<PlaylistImportScreen> createState() => _PlaylistImportScreenState();
 }
@@ -27,6 +42,7 @@ class _PlaylistImportScreenState extends State<PlaylistImportScreen> {
   List<BaseItemDto?>? _matches;
   int _matched = 0;
   bool _busy = false;
+  bool _spotifyLimit = false;
 
   @override
   void dispose() {
@@ -36,16 +52,24 @@ class _PlaylistImportScreenState extends State<PlaylistImportScreen> {
   }
 
   Future<void> _pickFile() async {
-    final result = await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: ["csv", "txt"]);
-    final path = result?.files.single.path;
-    if (path == null) return;
-    _input.text = await File(path).readAsString();
+    try {
+      final result = await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: ["csv", "txt"]);
+      final path = result?.files.single.path;
+      if (path == null) return;
+      final text = PlaylistImportScreen.decode(await File(path).readAsBytes());
+      if (!mounted) return;
+      _input.text = text;
+    } catch (e) {
+      GlobalSnackbar.actionFailed(e);
+      return;
+    }
     await _read();
   }
 
   Future<void> _read() async {
     FocusScope.of(context).unfocus();
     final noSongs = context.l10n.importNoSongs;
+    final input = _input.text;
     setState(() {
       _busy = true;
       _songs = null;
@@ -53,10 +77,14 @@ class _PlaylistImportScreenState extends State<PlaylistImportScreen> {
       _matched = 0;
     });
     try {
-      final playlist = await PlaylistImportService.read(_input.text);
+      final playlist = await PlaylistImportService.read(input);
       if (playlist.songs.isEmpty) throw PlaylistImportException(noSongs);
+      if (!mounted) return;
       _name.text = playlist.name ?? "";
-      setState(() => _songs = playlist.songs);
+      setState(() {
+        _songs = playlist.songs;
+        _spotifyLimit = PlaylistImportScreen.reachedSpotifyLimit(input, playlist.songs.length);
+      });
       final matches = await LibraryMatcher.findAll(
         playlist.songs,
         onProgress: (done) {
@@ -132,6 +160,8 @@ class _PlaylistImportScreenState extends State<PlaylistImportScreen> {
           if (songs != null && matches != null) ...[
             const Divider(height: 32),
             Text(context.l10n.importFound(found, songs.length), style: textTheme.titleMedium),
+            if (_spotifyLimit)
+              Padding(padding: const EdgeInsets.only(top: 8), child: Text(context.l10n.importSpotifyLimit)),
             const SizedBox(height: 12),
             TextField(
               controller: _name,

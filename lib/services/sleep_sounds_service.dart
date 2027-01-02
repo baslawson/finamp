@@ -72,21 +72,34 @@ class SleepSoundsService {
     if (isOn) _followMusic();
   }
 
+  /// The latest start or stop: a sound takes a while to make, and may not be wanted any more by then.
+  static int _asked = 0;
+
   static Future<void> start() async {
+    final asked = ++_asked;
     final file = await _soundFile(_settings.sound);
-    await _player.setFilePath(file.path);
-    await _player.setLoopMode(LoopMode.one);
-    await _player.setVolume(_settings.volume);
+    if (asked != _asked) return;
+    try {
+      await _player.setFilePath(file.path);
+      await _player.setLoopMode(LoopMode.one);
+      await _player.setVolume(_settings.volume);
+    } catch (_) {
+      // Stopping ends the loading with an error.
+      if (asked != _asked) return;
+      rethrow;
+    }
+    if (asked != _asked) return;
     isOn = true;
     playing.add(true);
     _followMusic();
     await _followSession();
-    if (!isOn) return;
+    if (!isOn || asked != _asked) return;
     final musicPlaying = GetIt.instance<MusicPlayerBackgroundTask>().playbackState.value.playing;
     if (!_settings.followMusic || musicPlaying) unawaited(_player.play());
   }
 
   static Future<void> stop() async {
+    _asked++;
     isOn = false;
     playing.add(false);
     await _musicSubscription?.cancel();

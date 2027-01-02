@@ -84,10 +84,15 @@ class PartyService {
 
   static bool get running => _server != null;
 
+  /// How this phone's own address is found; tests use their own.
+  @visibleForTesting
+  static Future<InternetAddress?> Function() findAddress = localAddress;
+
   static Future<String> start({InternetAddress? address, int port = _port}) async {
     await stop();
-    final hostAddress = address ?? await localAddress();
-    if (hostAddress == null) throw const SocketException("Not connected to a local network");
+    const noNetwork = SocketException("Not connected to a local network");
+    final hostAddress = address ?? await findAddress();
+    if (hostAddress == null && !anywhere) throw noNetwork;
     _key = _randomKey(12);
     // The port the last party had comes first, even once the usual one is free again, so an open TV finds the next party.
     HttpServer? server;
@@ -102,12 +107,21 @@ class PartyService {
     _lastPort = server!.port;
     _server = server;
     server.listen((request) => unawaited(_handle(request)));
-    url = localUrl = "http://${hostAddress.address}:${server.port}/?k=$_key";
-    tvUrl = "http://${hostAddress.address}:${server.port}/tv?t=$_tvKey";
-    _logger.info("Party mode on at ${hostAddress.address}:${server.port}");
+    if (hostAddress != null) {
+      url = localUrl = "http://${hostAddress.address}:${server.port}/?k=$_key";
+      tvUrl = "http://${hostAddress.address}:${server.port}/tv?t=$_tvKey";
+    }
+    _logger.info("Party mode on at ${hostAddress?.address ?? "no address of its own"}:${server.port}");
     _votingTimer = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(queueWinner()));
     _queueSubscription = GetIt.instance<QueueService>().getQueueStream().listen((_) => unawaited(queueWinner()));
     changes.add(null);
+    if (hostAddress == null) {
+      // Without a link of its own, the hub's is the only way in.
+      final generation = _generation;
+      await _openRelay();
+      if (_relay == null && generation == _generation) await stop();
+      return url ?? (throw noNetwork);
+    }
     // Guests on this Wi-Fi can join meanwhile; a slow server doesn't hold up the party.
     if (anywhere) unawaited(_openRelay());
     return url!;
@@ -122,6 +136,8 @@ class PartyService {
       // An opening from before switching off gave up when it found it off: open again.
       if (anywhere && running && _relay == null && relayProblem == null) await _openRelay();
     } else if (!value) {
+      // Then there's no way in left.
+      if (localUrl == null) return stop();
       // Settled before the hub hears of it, so switching back on meanwhile isn't undone when it answers.
       final closing = _closeRelay();
       relayProblem = null;

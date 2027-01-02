@@ -55,6 +55,11 @@ class DataSourceService {
       }
     });
 
+    ref.listen(finampSettingsProvider.mobileBitrate, (_, mobileBitrate) {
+      _dataSourceServiceLogger.info("Bitrate on mobile data changed: $mobileBitrate");
+      _onDataSourceChange(SourceChangeType.toTranscoding);
+    });
+
     ref.listen(FinampUserHelper.finampCurrentUserProvider.select((user) => user?.baseURL), (_, newUrl) {
       _dataSourceServiceLogger.info("Base URL Changed: $newUrl");
       bool isLocalUrl = finampUserHelper.currentUser?.isLocal ?? false;

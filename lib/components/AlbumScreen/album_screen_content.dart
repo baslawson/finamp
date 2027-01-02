@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:finamp/components/global_snackbar.dart';
+import 'package:finamp/components/load_failed.dart';
+import 'package:finamp/services/recent_playlists.dart';
 import 'package:finamp/components/AlbumScreen/album_screen_content_flexible_space_bar.dart';
 import 'package:finamp/components/AlbumScreen/download_button.dart';
 import 'package:finamp/components/AlbumScreen/playlist_edit_button.dart';
@@ -50,6 +53,9 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
 
   StreamSubscription<void>? _listener;
 
+  /// What to find in the playlist, or null without the box for it.
+  String? _find;
+
   @override
   void initState() {
     if (widget.genreFilter != null) {
@@ -83,10 +89,20 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
     final (allTracks, playableTracks) = tracksAsync.valueOrNull ?? (null, null);
     final isLoading = allTracks == null;
 
-    final displayChildren = allTracks ?? [];
+    final finding = parentIsPlaylist && (_find ?? "").trim().isNotEmpty;
+    final displayChildren = finding
+        ? [
+            for (final track in allTracks ?? <BaseItemDto>[])
+              if (findsWords(_find!, [track.name, ...?track.artists, track.albumArtist, track.album])) track,
+          ]
+        : allTracks ?? [];
     final queueChildren = playableTracks ?? [];
 
-    void onDelete(BaseItemDto item) => _refresh();
+    void onDelete(BaseItemDto item) {
+      // What's found is a list of its own.
+      if (finding) allTracks?.removeWhere((track) => identical(track, item));
+      _refresh();
+    }
 
     List<List<BaseItemDto>> childrenPerDisc = [];
     // if not in playlist, try splitting up tracks by disc numbers
@@ -121,10 +137,16 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
                   ref.watch(canEditPlaylistProvider(widget.parent)))
                 PlaylistEditButton(playlist: widget.parent),
               FavoriteButton(item: widget.parent, visualDensity: VisualDensity.standard),
+              if (parentIsPlaylist && (allTracks?.length ?? 0) > 10)
+                IconButton(
+                  icon: Icon(_find == null ? TablerIcons.search : TablerIcons.search_off),
+                  tooltip: context.l10n.findInPlaylist,
+                  onPressed: () => setState(() => _find = _find == null ? "" : null),
+                ),
               if (maxActions >= 8 && !isLoading)
                 DownloadButton(
                   item: downloadStub,
-                  children: displayChildren,
+                  children: allTracks,
                   downloadDisabled: disableDownloads,
                   customTooltip: disableDownloads ? context.l10n.downloadButtonDisabledGenreFilterTooltip : null,
                 ),
@@ -153,6 +175,22 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
             );
           },
         ),
+        if (_find != null && parentIsPlaylist)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16.0, 12.0, 16.0, 8.0),
+              child: TextField(
+                autofocus: true,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: context.l10n.findInPlaylist,
+                  prefixIcon: const Icon(TablerIcons.search),
+                ),
+                onChanged: (text) => setState(() => _find = text),
+              ),
+            ),
+          ),
         if (!isLoading &&
             displayChildren.length > 1 &&
             childrenPerDisc.length > 1) // show headers only for multi disc albums
@@ -164,19 +202,23 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
                   : context.l10n.discUnknown,
               actions: [
                 IconButtonWithSemantics(
-                  onPressed: () async => await GetIt.instance<QueueService>().startPlayback(
-                    items: childrenOfThisDisc,
-                    source: QueueItemSource.fromBaseItem(widget.parent),
-                    order: FinampPlaybackOrder.linear,
+                  onPressed: () => GlobalSnackbar.trying(
+                    () => GetIt.instance<QueueService>().startPlayback(
+                      items: childrenOfThisDisc,
+                      source: QueueItemSource.fromBaseItem(widget.parent),
+                      order: FinampPlaybackOrder.linear,
+                    ),
                   ),
                   label: context.l10n.playButtonLabel,
                   icon: TablerIcons.player_play,
                 ),
                 IconButtonWithSemantics(
-                  onPressed: () async => await GetIt.instance<QueueService>().startPlayback(
-                    items: childrenOfThisDisc,
-                    source: QueueItemSource.fromBaseItem(widget.parent),
-                    order: FinampPlaybackOrder.shuffled,
+                  onPressed: () => GlobalSnackbar.trying(
+                    () => GetIt.instance<QueueService>().startPlayback(
+                      items: childrenOfThisDisc,
+                      source: QueueItemSource.fromBaseItem(widget.parent),
+                      order: FinampPlaybackOrder.shuffled,
+                    ),
                   ),
                   label: context.l10n.shuffleButtonLabel,
                   icon: TablerIcons.arrows_shuffle,
@@ -216,6 +258,12 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
             onRemoveFromList: onDelete,
             adaptiveAdditionalInfoSortBy: (parentIsPlaylist) ? sortSetting.sortBy : null,
             forceAlbumArtists: (parentIsPlaylist && sortSetting.sortBy == SortBy.albumArtist),
+            emptyText: finding || disableDownloads ? context.l10n.emptyFilteredListTitle : null,
+          )
+        else if (tracksAsync.hasError && !tracksAsync.isLoading)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: LoadFailed(error: tracksAsync.error!, onRetry: _refresh),
           )
         else
           SliverFillRemaining(child: Center(child: CircularProgressIndicator.adaptive())),
@@ -239,6 +287,7 @@ class TracksSliverList extends ConsumerStatefulWidget {
     this.onRemoveFromList,
     this.forceAlbumArtists = false,
     this.adaptiveAdditionalInfoSortBy,
+    this.emptyText,
   });
 
   final List<BaseItemDto> childrenForList;
@@ -250,6 +299,9 @@ class TracksSliverList extends ConsumerStatefulWidget {
   final BaseItemDtoCallback? onRemoveFromList;
   final bool forceAlbumArtists;
   final SortBy? adaptiveAdditionalInfoSortBy;
+
+  /// What to say without any songs, or null for that there are none.
+  final String? emptyText;
 
   @override
   ConsumerState<TracksSliverList> createState() => _TracksSliverListState();
@@ -271,7 +323,7 @@ class _TracksSliverListState extends ConsumerState<TracksSliverList> {
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 16.0, horizontal: 32.0),
             child: Text(
-              context.l10n.emptyAlbum,
+              widget.emptyText ?? context.l10n.emptyAlbum,
               style: Theme.of(context).textTheme.bodyLarge,
               textAlign: TextAlign.center,
             ),

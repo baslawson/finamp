@@ -91,7 +91,7 @@ class _GoodMatchSheetState extends State<_GoodMatchSheet> {
     final l10n = context.l10n;
     Navigator.of(context).pop();
     try {
-      await GetIt.instance<QueueService>().addNext(
+      final added = await GetIt.instance<QueueService>().addNext(
         PlayableSlice.simple(
           [track],
           QueueItemSource.rawId(
@@ -104,6 +104,7 @@ class _GoodMatchSheetState extends State<_GoodMatchSheet> {
           ),
         ),
       );
+      if (!added) return;
       GlobalSnackbar.message((context) => context.l10n.goodMatchAdded(track.name ?? ""), isConfirmation: true);
     } catch (e) {
       GlobalSnackbar.actionFailed(e);

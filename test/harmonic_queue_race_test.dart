@@ -143,7 +143,10 @@ class _Player extends Fake implements MusicPlayerBackgroundTask {
   ];
 
   @override
-  Future<void> clearFinampQueueItems() async => sources.clear();
+  Future<void> clearFinampQueueItems() async {
+    if (sources.isNotEmpty) order.clear();
+    sources.clear();
+  }
   @override
   Future<Duration?> setQueueItems(
     List<FinampQueueItem> queueItems, {
@@ -154,6 +157,7 @@ class _Player extends Fake implements MusicPlayerBackgroundTask {
     bool rethrowErrors = false,
   }) async {
     index = initialIndex ?? 0;
+    startedAt = initialPosition;
     // The new list, as the native player has it, before loading finishes when [publishFirst].
     final items = [for (final item in queueItems) AudioSource.uri(Uri.parse('file:///unused/${item.id}'), tag: item)];
     if (publishFirst) {
@@ -241,6 +245,10 @@ class _Player extends Fake implements MusicPlayerBackgroundTask {
   }
 
   void Function()? betweenRemovals;
+  Duration? startedAt;
+
+  @override
+  Future<void> stopPlayback() async {}
 
   @override
   bool get heldForNews => false;
@@ -1702,6 +1710,94 @@ void main() {
           expect(await starting.ensureQueueLoaded(), restored);
         }
       });
+    });
+  });
+
+  test('Undo puts a song taken out of the queue back where it was', () async {
+    await exercise((queue, player) async {
+      final before = queue.getQueue();
+      final item = before.queue[1];
+      final earlier = [for (final song in before.fullQueue.take(2)) song.id];
+      await queue.removeUndoably(2);
+      expect(player.playing, [linear[0], linear[1], linear[3]]);
+      await queue.putBack(item, queueId: before.id, actual: 2, before: earlier);
+      expect(player.playing, linear);
+      expect([for (final song in queue.getQueue().fullQueue) song.baseItem.id.raw], linear);
+
+      // The song before it has gone too: then after the one before that.
+      await queue.removeUndoably(2);
+      await queue.removeUndoably(1);
+      await queue.putBack(item, queueId: before.id, actual: 2, before: earlier);
+      expect(player.playing, [linear[0], linear[2], linear[3]]);
+    });
+  });
+
+  test('Undo puts a song back in a shuffled queue as it was shuffled', () async {
+    await exercise((queue, player) async {
+      player.plainOrders.add([0, 3, 1, 2]);
+      await queue.togglePlaybackOrder();
+      final shuffled = player.playing;
+      expect(shuffled, [linear[0], linear[3], linear[1], linear[2]]);
+      for (final offset in [1, 2, 3]) {
+        final before = queue.getQueue();
+        final item = before.queue[offset - 1];
+        final actual = player.shuffleIndices[offset];
+        await queue.removeUndoably(offset);
+        expect(player.playing, hasLength(3));
+        await queue.putBack(
+          item,
+          queueId: before.id,
+          actual: actual,
+          before: [for (final song in before.fullQueue.take(offset)) song.id],
+        );
+        expect(player.playing, shuffled, reason: 'at $offset');
+        // And back in the list's own order.
+        expect([for (final source in player.sources) (source.tag as FinampQueueItem).baseItem.id.raw], linear);
+      }
+    });
+  });
+
+  test("Undo leaves another queue alone", () async {
+    await exercise((queue, player) async {
+      final item = queue.getQueue().queue.first;
+      await queue.putBack(item, queueId: 'another', actual: 1, before: const []);
+      expect(player.playing, linear);
+    });
+  });
+
+  test('Undo needs nothing from the server for the songs of a cleared queue', () async {
+    await exercise((queue, player) async {
+      final undo = await queue.clearQueueUndoably();
+      expect(player.playing, isEmpty);
+      await undo!();
+      expect(player.playing, linear);
+      // Kept right away, also while it's paused.
+      expect(Hive.box<FinampStorableQueueInfo>('Queues').get('latest')!.trackCount, 4);
+      // Pressed again, or after something else was started: that stays.
+      await queue.removeUndoably(1);
+      await undo();
+      expect(player.playing, hasLength(3));
+    });
+  });
+
+  test('Undo brings a cleared queue back, playing as it did', () async {
+    await exercise((queue, player) async {
+      final info = FinampStorableQueueInfo.fromQueueInfo(
+        queue.getQueue(),
+        90000,
+        FinampPlaybackOrder.linear,
+        [0, 1, 2, 3],
+      );
+      for (final playing in [false, true]) {
+        await queue.clearQueueUndoably();
+        expect(queue.getQueue().fullQueue, isEmpty);
+        final plays = player.plays;
+        // Offline without downloads: nothing is asked for again.
+        await queue.bringBack(info, {for (final track in tracks) track.id: track}, playing: playing);
+        expect(player.playing, linear);
+        expect(player.startedAt, const Duration(seconds: 90));
+        expect(player.plays - plays, playing ? 1 : 0);
+      }
     });
   });
 }

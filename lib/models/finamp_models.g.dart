@@ -466,6 +466,7 @@ class FinampSettingsAdapter extends TypeAdapter<FinampSettings> {
       )
       ..shuffleRandomness = fields[161] == null ? DefaultSettings.shuffleRandomness : fields[161] as int
       ..normalizationLevel = fields[162] == null ? 1 : fields[162] as int
+      ..mobileBitrate = fields[163] == null ? DefaultSettings.mobileBitrate : fields[163] as int
       ..sortBy = fields[7] as SortBy?
       ..sortOrder = fields[8] as SortOrder?
       ..contentViewType = fields[10] as ContentViewType?
@@ -488,7 +489,7 @@ class FinampSettingsAdapter extends TypeAdapter<FinampSettings> {
   @override
   void write(BinaryWriter writer, FinampSettings obj) {
     writer
-      ..writeByte(151)
+      ..writeByte(152)
       ..writeByte(0)
       ..write(obj.isOffline)
       ..writeByte(1)
@@ -790,7 +791,9 @@ class FinampSettingsAdapter extends TypeAdapter<FinampSettings> {
       ..writeByte(161)
       ..write(obj.shuffleRandomness)
       ..writeByte(162)
-      ..write(obj.normalizationLevel);
+      ..write(obj.normalizationLevel)
+      ..writeByte(163)
+      ..write(obj.mobileBitrate);
   }
 
   @override

@@ -301,7 +301,7 @@ class TrackListTile extends ConsumerWidget {
       adaptiveAdditionalInfoSortBy: adaptiveAdditionalInfoSortBy,
       highlightCurrentTrack: highlightCurrentTrack,
       onRemoveFromList: onRemoveFromList,
-      onTap: trackListTileOnTap,
+      onTap: (playable) => GlobalSnackbar.trying(() => trackListTileOnTap(playable)),
       confirmDismiss: (direction) async {
         var followUpAction = (direction == DismissDirection.startToEnd)
             ? FinampSettingsHelper.finampSettings.itemSwipeActionLeftToRight
@@ -347,7 +347,14 @@ IconData getSwipeActionIcon(ItemSwipeActions action) {
   }
 }
 
+/// Does what a swipe over [item] is set to. The row slides back right away, and the message comes once it's done.
 Future<bool> onConfirmPlayableDismiss({required ItemSwipeActions followUpAction, required FinampPlayable item}) async {
+  unawaited(GlobalSnackbar.trying(() => _swiped(followUpAction, item)));
+  return false;
+}
+
+Future<void> _swiped(ItemSwipeActions followUpAction, FinampPlayable item) async {
+  if (followUpAction == ItemSwipeActions.nothing) return;
   final queueService = GetIt.instance<QueueService>();
 
   final sourceItemType = switch (item) {
@@ -362,21 +369,21 @@ Future<bool> onConfirmPlayableDismiss({required ItemSwipeActions followUpAction,
 
   switch (followUpAction) {
     case ItemSwipeActions.addToNextUp:
-      unawaited(queueService.addToNextUp(slice));
+      if (!await queueService.addToNextUp(slice)) return;
       GlobalSnackbar.message(
         (scaffold) => AppLocalizations.of(scaffold)!.confirmAddToNextUp(sourceItemType),
         isConfirmation: true,
       );
       break;
     case ItemSwipeActions.playNext:
-      unawaited(queueService.addNext(slice));
+      if (!await queueService.addNext(slice)) return;
       GlobalSnackbar.message(
         (scaffold) => AppLocalizations.of(scaffold)!.confirmPlayNext(sourceItemType),
         isConfirmation: true,
       );
       break;
     case ItemSwipeActions.addToQueue:
-      unawaited(queueService.addToQueue(slice));
+      if (!await queueService.addToQueue(slice)) return;
       GlobalSnackbar.message(
         (scaffold) => AppLocalizations.of(scaffold)!.confirmAddToQueue(sourceItemType),
         isConfirmation: true,
@@ -385,8 +392,6 @@ Future<bool> onConfirmPlayableDismiss({required ItemSwipeActions followUpAction,
     case ItemSwipeActions.nothing:
       break;
   }
-
-  return false;
 }
 
 Widget buildSwipeActionBackground({

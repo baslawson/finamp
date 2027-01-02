@@ -7,6 +7,7 @@ import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/network_status.dart';
 import 'package:finamp/services/playback_recovery.dart';
 import 'package:finamp/services/quiz_service.dart';
+import 'package:finamp/services/sync_play_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
 import 'package:get_it/get_it.dart';
@@ -51,13 +52,15 @@ class _QuizScreenState extends State<QuizScreen> {
     super.initState();
     final music = GetIt.instance<MusicPlayerBackgroundTask>();
     _musicWasPlaying = music.playbackState.value.playing;
-    if (_musicWasPlaying) unawaited(music.pause());
+    if (_musicWasPlaying) unawaited(SyncPlayService.locally(() => music.pause()));
   }
 
   @override
   void dispose() {
     unawaited(_player.dispose());
-    if (_musicWasPlaying) unawaited(GetIt.instance<MusicPlayerBackgroundTask>().play());
+    if (_musicWasPlaying) {
+      unawaited(SyncPlayService.locally(() => GetIt.instance<MusicPlayerBackgroundTask>().play()));
+    }
     super.dispose();
   }
 
@@ -231,7 +234,7 @@ class _QuizScreenState extends State<QuizScreen> {
     final theme = Theme.of(context);
     final question = _questions[_index];
     final answered = _stage == _Stage.answered;
-    return Padding(
+    final content = Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -302,6 +305,8 @@ class _QuizScreenState extends State<QuizScreen> {
         ],
       ),
     );
+    // Fills the screen, and scrolls when it doesn't fit: in landscape, or with large text.
+    return CustomScrollView(slivers: [SliverFillRemaining(hasScrollBody: false, child: content)]);
   }
 
   Widget _results(BuildContext context) {

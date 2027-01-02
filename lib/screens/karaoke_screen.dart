@@ -6,6 +6,7 @@ import 'package:finamp/components/karaoke_export_sheet.dart';
 import 'package:finamp/components/karaoke_part_text.dart';
 import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/models/jellyfin_models.dart';
+import 'package:finamp/services/screen_wakelock.dart';
 import 'package:finamp/services/current_track_metadata_provider.dart';
 import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/karaoke_service.dart';
@@ -19,7 +20,6 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
 import 'package:get_it/get_it.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 /// Timing helpers for karaoke, kept free of widgets so they can be tested.
 class KaraokeTiming {
@@ -152,7 +152,7 @@ class _KaraokeScreenState extends ConsumerState<KaraokeScreen> with SingleTicker
       }
     })..start();
     // Keeping the screen on is a convenience; karaoke works without it.
-    unawaited(WakelockPlus.enable().catchError((Object _) {}));
+    unawaited(keepScreenOn(true, by: this));
     _poll = Timer.periodic(const Duration(seconds: 5), (_) {
       if (_job?.waiting ?? false) unawaited(_check());
     });
@@ -165,7 +165,7 @@ class _KaraokeScreenState extends ConsumerState<KaraokeScreen> with SingleTicker
     _generation++;
     _poll?.cancel();
     unawaited(_practice.close().catchError((Object _) {}));
-    unawaited(WakelockPlus.disable().catchError((Object _) {}));
+    unawaited(keepScreenOn(false, by: this));
     if (!_leaving && _queueId != null) {
       unawaited(_player.setKaraokeMix(queueId: _queueId!).catchError((Object _) {}));
     }

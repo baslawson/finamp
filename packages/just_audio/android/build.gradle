@@ -61,7 +61,7 @@ dependencies {
 // Run the native PCM regression harnesses on the host JVM with Media3's real implementation.
 // Test.classpath carries the Android/Media3 runtime jars and their build dependencies.
 afterEvaluate {
-    def checks = ['SpectrumAudioProcessorTest', 'AudioProcessorChainTest', 'LookaheadLimiterTest', 'TruePeakLimiterTest', 'LimiterBypassTest', 'NormalizationGainTest', 'CrossfadeClockTest', 'CrossfadeMixTest', 'CrossfadeHandoverTest', 'CrossfadeTimingTest', 'CrossfadeNormalizationTest', 'NormalizationAheadTest', 'CrossfadeRealtimeTest', 'VoiceEnvelopeTest', 'LimiterEquivalenceTest'].collect { testClass ->
+    def checks = ['SpectrumAudioProcessorTest', 'AudioProcessorChainTest', 'LookaheadLimiterTest', 'TruePeakLimiterTest', 'LimiterBypassTest', 'NormalizationGainTest', 'CrossfadeClockTest', 'CrossfadeMixTest', 'CrossfadeHandoverTest', 'CrossfadeTimingTest', 'CrossfadeNormalizationTest', 'NormalizationAheadTest', 'MobileStreamTest', 'CrossfadeRealtimeTest', 'VoiceEnvelopeTest', 'LimiterEquivalenceTest'].collect { testClass ->
         tasks.register("run${testClass}", JavaExec) {
             dependsOn 'compileDebugUnitTestJavaWithJavac'
             classpath = tasks.named('testDebugUnitTest').get().classpath

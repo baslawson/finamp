@@ -17,6 +17,7 @@ import 'package:finamp/services/radio_clock_settings.dart';
 import 'package:finamp/services/listenbrainz_discovery_service.dart';
 import 'package:finamp/services/radio_service_helper.dart' as radio;
 import 'package:flutter/material.dart';
+import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
 import 'package:get_it/get_it.dart';
 
 class RadioControlsScreen extends StatefulWidget {
@@ -203,6 +204,65 @@ class _RadioControlsScreenState extends State<RadioControlsScreen> {
               children: [
                 if (_busy) const LinearProgressIndicator(),
                 if (_error != null) Padding(padding: const EdgeInsets.all(8), child: Text(_error!)),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: const Icon(TablerIcons.radio),
+                  title: Text(context.l10n.radioOn),
+                  subtitle: Text(context.l10n.radioOnHelp),
+                  value: FinampSettingsHelper.finampSettings.radioEnabled,
+                  onChanged: _busy ? null : (on) => setState(() => radio.toggleRadio(on)),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(child: Text(context.l10n.radioStations, style: Theme.of(context).textTheme.titleLarge)),
+                    IconButton(
+                      tooltip: context.l10n.radioSaveStation,
+                      onPressed: _busy ? null : _saveStation,
+                      icon: const Icon(Icons.add),
+                    ),
+                  ],
+                ),
+                if (_stations.isEmpty) Text(context.l10n.radioStationsEmpty),
+                for (final station in _stations)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(station.name),
+                    subtitle: Text(
+                      '${station.seed.name ?? ''} · ${context.l10n.radioModeOptionName(station.mode.name)}',
+                    ),
+                    onTap: _busy || FinampSettingsHelper.finampSettings.isOffline ? null : () => _play(station),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: context.l10n.djVoice,
+                          icon: const Icon(Icons.record_voice_over),
+                          onPressed: _busy
+                              ? null
+                              : () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) =>
+                                        DjVoiceSettingsScreen(stationId: station.id, stationName: station.name),
+                                  ),
+                                ),
+                        ),
+                        IconButton(
+                          tooltip: context.l10n.featureRemove,
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: _busy
+                              ? null
+                              : () => _run(() async {
+                                  final stations = _stations.where((s) => s.id != station.id).toList();
+                                  await RadioPreferencesStore.writeStations(stations);
+                                  await DjVoiceService.clearStationProfile(station.id);
+                                  if (mounted) setState(() => _stations = stations);
+                                }),
+                        ),
+                      ],
+                    ),
+                  ),
+                const Divider(),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(context.l10n.listenBrainzDiscovery),
@@ -246,6 +306,9 @@ class _RadioControlsScreenState extends State<RadioControlsScreen> {
                           MaterialPageRoute<void>(builder: (_) => const OfflineMixesScreen(createFromQueue: true)),
                         ),
                 ),
+                const SizedBox(height: 16),
+                Text(context.l10n.radioTuning, style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 8),
                 Text(
                   '${context.l10n.radioDiscovery}: ${_preferences.discovery}%',
                   style: Theme.of(context).textTheme.titleMedium,
@@ -351,56 +414,6 @@ class _RadioControlsScreenState extends State<RadioControlsScreen> {
                   label: Text(context.l10n.radioBlockedArtists),
                   onPressed: () => Navigator.of(context).pushNamed(SongsToLeaveOutScreen.routeName),
                 ),
-                const Divider(),
-                Row(
-                  children: [
-                    Expanded(child: Text(context.l10n.radioStations, style: Theme.of(context).textTheme.titleLarge)),
-                    IconButton(
-                      tooltip: context.l10n.radioSaveStation,
-                      onPressed: _busy ? null : _saveStation,
-                      icon: const Icon(Icons.add),
-                    ),
-                  ],
-                ),
-                if (_stations.isEmpty) Text(context.l10n.radioStationsEmpty),
-                for (final station in _stations)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(station.name),
-                    subtitle: Text(
-                      '${station.seed.name ?? ''} · ${context.l10n.radioModeOptionName(station.mode.name)}',
-                    ),
-                    onTap: _busy || FinampSettingsHelper.finampSettings.isOffline ? null : () => _play(station),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: context.l10n.djVoice,
-                          icon: const Icon(Icons.record_voice_over),
-                          onPressed: _busy
-                              ? null
-                              : () => Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) =>
-                                        DjVoiceSettingsScreen(stationId: station.id, stationName: station.name),
-                                  ),
-                                ),
-                        ),
-                        IconButton(
-                          tooltip: context.l10n.featureRemove,
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: _busy
-                              ? null
-                              : () => _run(() async {
-                                  final stations = _stations.where((s) => s.id != station.id).toList();
-                                  await RadioPreferencesStore.writeStations(stations);
-                                  await DjVoiceService.clearStationProfile(station.id);
-                                  if (mounted) setState(() => _stations = stations);
-                                }),
-                        ),
-                      ],
-                    ),
-                  ),
                 const Divider(),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,

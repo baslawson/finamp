@@ -86,6 +86,17 @@ void main() {
     });
   }
 
+  test("it says when it couldn't look, rather than that there is nothing", () async {
+    final now = DateTime(2026, 7, 10, 12);
+    Future<bool> complete() async => (await OnThisDayService.load(now: now)).complete;
+    Future<T> online<T>(Future<T> Function() body) => http.runWithClient(body, () => MockClient((_) => answer()));
+    answer = () async => throw const SocketException('Failed host lookup');
+    expect(await online(complete), isFalse);
+    await expectLater(online(() => OnThisDayService.play(name: 'x')), throwsA(isA<http.ClientException>()));
+    answer = () async => http.Response('{}', 200);
+    expect(await online(complete), isTrue);
+  });
+
   test('a service that refuses is not asked again and again', () async {
     final now = DateTime(2026, 4, 10, 12);
     answer = () async => http.Response('', 403);

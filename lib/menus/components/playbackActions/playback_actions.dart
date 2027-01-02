@@ -208,7 +208,11 @@ class PlayNextPlaybackAction extends ConsumerWidget {
           Navigator.pop(context);
         }
 
-        await queueService.addNext(await ref.watch(getPlayableSliceProvider(item: item, startingOffset: 0).future));
+        if (!await queueService.addNext(
+          await ref.watch(getPlayableSliceProvider(item: item, startingOffset: 0).future),
+        )) {
+          return;
+        }
 
         GlobalSnackbar.message(
           (scaffold) =>
@@ -242,7 +246,7 @@ class MovePlayNextPlaybackAction extends ConsumerWidget {
         }
 
         unawaited(queueService.removeQueueItem(item));
-        await queueService.addNext(PlayableSlice.simple([item.baseItem], item.source));
+        if (!await queueService.addNext(PlayableSlice.simple([item.baseItem], item.source))) return;
 
         GlobalSnackbar.message(
           (scaffold) => AppLocalizations.of(scaffold)!.confirmPlayNext(BaseItemDtoType.fromItem(item.baseItem).name),
@@ -274,7 +278,11 @@ class AddToNextUpPlaybackAction extends ConsumerWidget {
           Navigator.pop(context);
         }
 
-        await queueService.addToNextUp(await ref.watch(getPlayableSliceProvider(item: item, startingOffset: 0).future));
+        if (!await queueService.addToNextUp(
+          await ref.watch(getPlayableSliceProvider(item: item, startingOffset: 0).future),
+        )) {
+          return;
+        }
 
         GlobalSnackbar.message(
           (scaffold) =>
@@ -313,7 +321,7 @@ class MoveAddToNextUpPlaybackAction extends ConsumerWidget {
         }
 
         unawaited(queueService.removeQueueItem(item));
-        await queueService.addToNextUp(PlayableSlice.simple([item.baseItem], item.source));
+        if (!await queueService.addToNextUp(PlayableSlice.simple([item.baseItem], item.source))) return;
 
         GlobalSnackbar.message(
           (scaffold) => AppLocalizations.of(scaffold)!.confirmAddToNextUp(BaseItemDtoType.fromItem(item.baseItem).name),
@@ -345,7 +353,11 @@ class AddToQueuePlaybackAction extends ConsumerWidget {
           Navigator.pop(context);
         }
 
-        await queueService.addToQueue(await ref.watch(getPlayableSliceProvider(item: item, startingOffset: 0).future));
+        if (!await queueService.addToQueue(
+          await ref.watch(getPlayableSliceProvider(item: item, startingOffset: 0).future),
+        )) {
+          return;
+        }
 
         GlobalSnackbar.message(
           (scaffold) =>
@@ -384,7 +396,7 @@ class MoveAddToQueuePlaybackAction extends ConsumerWidget {
         }
 
         unawaited(queueService.removeQueueItem(item));
-        await queueService.addToQueue(PlayableSlice.simple([item.baseItem], item.source));
+        if (!await queueService.addToQueue(PlayableSlice.simple([item.baseItem], item.source))) return;
 
         GlobalSnackbar.message(
           (scaffold) => AppLocalizations.of(scaffold)!.confirmAddToQueue(BaseItemDtoType.fromItem(item.baseItem).name),
@@ -472,9 +484,11 @@ class ShuffleNextPlaybackAction extends ConsumerWidget {
           Navigator.pop(context);
         }
 
-        await queueService.addNext(
+        if (!await queueService.addNext(
           (await ref.watch(getPlayableSliceProvider(item: toShuffle(item), startingOffset: 0).future)).shuffle(),
-        );
+        )) {
+          return;
+        }
 
         GlobalSnackbar.message((scaffold) => AppLocalizations.of(scaffold)!.confirmShuffleNext, isConfirmation: true);
       },
@@ -517,9 +531,11 @@ class ShuffleToNextUpPlaybackAction extends ConsumerWidget {
           Navigator.pop(context);
         }
 
-        await queueService.addToNextUp(
+        if (!await queueService.addToNextUp(
           (await ref.watch(getPlayableSliceProvider(item: toShuffle(item), startingOffset: 0).future)).shuffle(),
-        );
+        )) {
+          return;
+        }
 
         GlobalSnackbar.message(
           (scaffold) => AppLocalizations.of(scaffold)!.confirmShuffleToNextUp,
@@ -565,9 +581,11 @@ class ShuffleToQueuePlaybackAction extends ConsumerWidget {
           Navigator.pop(context);
         }
 
-        await queueService.addToQueue(
+        if (!await queueService.addToQueue(
           (await ref.watch(getPlayableSliceProvider(item: toShuffle(item), startingOffset: 0).future)).shuffle(),
-        );
+        )) {
+          return;
+        }
 
         GlobalSnackbar.message(
           (scaffold) => AppLocalizations.of(scaffold)!.confirmShuffleToQueue,
@@ -655,7 +673,9 @@ class ShuffleAlbumsNextPlaybackAction extends ConsumerWidget {
           Navigator.pop(context);
         }
 
-        await queueService.addNext(await ref.watch(getAlbumShuffledPlayerSliceProvider(item: item).future));
+        if (!await queueService.addNext(await ref.watch(getAlbumShuffledPlayerSliceProvider(item: item).future))) {
+          return;
+        }
 
         GlobalSnackbar.message((scaffold) => AppLocalizations.of(scaffold)!.confirmShuffleNext, isConfirmation: true);
       },
@@ -699,7 +719,9 @@ class ShuffleAlbumsToNextUpPlaybackAction extends ConsumerWidget {
           Navigator.pop(context);
         }
 
-        await queueService.addToNextUp(await ref.watch(getAlbumShuffledPlayerSliceProvider(item: item).future));
+        if (!await queueService.addToNextUp(await ref.watch(getAlbumShuffledPlayerSliceProvider(item: item).future))) {
+          return;
+        }
 
         GlobalSnackbar.message(
           (scaffold) => AppLocalizations.of(scaffold)!.confirmShuffleToNextUp,
@@ -746,7 +768,9 @@ class ShuffleAlbumsToQueuePlaybackAction extends ConsumerWidget {
           Navigator.pop(context);
         }
 
-        await queueService.addToQueue(await ref.watch(getAlbumShuffledPlayerSliceProvider(item: item).future));
+        if (!await queueService.addToQueue(await ref.watch(getAlbumShuffledPlayerSliceProvider(item: item).future))) {
+          return;
+        }
 
         GlobalSnackbar.message(
           (scaffold) => AppLocalizations.of(scaffold)!.confirmShuffleToQueue,

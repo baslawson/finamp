@@ -32,12 +32,12 @@ class _RunningScreenState extends State<RunningScreen> {
     RunningService.sensorAvailable().then((available) {
       if (mounted) setState(() => _sensor = available);
     });
-    unawaited(keepScreenOn(true));
+    unawaited(keepScreenOn(true, by: this));
   }
 
   @override
   void dispose() {
-    unawaited(keepScreenOn(false));
+    unawaited(keepScreenOn(false, by: this));
     // Or it would replace what's playing minutes later, out of nowhere.
     unawaited(RunningService.cancelStart());
     super.dispose();

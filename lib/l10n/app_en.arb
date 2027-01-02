@@ -1418,14 +1418,6 @@
     "@connectionInterrupted": {
         "description": "Message shown when the connection is interrupted during a download."
     },
-    "connectionInterruptedBackground": "Connection was interrupted while downloading in the background. This can be caused by OS settings.",
-    "@connectionInterruptedBackground": {
-        "description": "Message shown when the connection is interrupted during a download while in the background. It advises checking OS settings, as they may cause background downloads to be blocked."
-    },
-    "connectionInterruptedBackgroundAndroid": "Connection was interrupted while downloading in the background. This can be caused by enabling 'Enter Low-Priority State on Pause' or OS settings.",
-    "@connectionInterruptedBackgroundAndroid": {
-        "description": "Message shown when the connection is interrupted during a download while in the background on android. It advises checking OS settings, as they may cause background downloads to be blocked, or checking the  'Enter Low-Priority State on Pause' setting."
-    },
     "activeDownloadSize": "Downloading…",
     "@activeDownloadSize": {
         "description": "Message shown for download size while item is still being downloaded"
@@ -5818,5 +5810,163 @@
     "redownloadQueued": "Downloading again",
     "redownloadNeedsWifi": "Downloads are set to wait for Wi-Fi. Try again once you're connected to it.",
     "redownloadConfirmation": "Download these files again? That's {size}. The ones you have now are replaced.",
-    "@redownloadConfirmation": {"placeholders": {"size": {"type": "String"}}}
+    "@redownloadConfirmation": {"placeholders": {"size": {"type": "String"}}},
+    "updateDownloadingVersion": "Downloading Finamp+ {version}",
+    "@updateDownloadingVersion": {
+        "description": "Notification while an app update downloads and the app is closed",
+        "placeholders": {
+            "version": {
+                "type": "String"
+            }
+        }
+    },
+    "downloadsPreparing": "Preparing your downloads",
+    "@downloadsPreparing": {
+        "description": "Notification while the app finds out which songs to download and isn't on screen"
+    },
+    "listenTogetherOnlyHere": "Couldn't reach the group, so this only happened on this device",
+    "@listenTogetherOnlyHere": {
+        "description": "Shown when a play, pause, seek or previous couldn't be passed on to the Listen Together group"
+    },
+    "importSpotifyLimit": "Spotify links only give the first 100 songs. If the playlist is longer, a CSV export (e.g. from Exportify) has them all.",
+    "@importSpotifyLimit": {
+        "description": "Shown after importing a Spotify link that gave exactly 100 songs"
+    },
+    "onThisDayFailed": "Couldn't look up your listening history just now. Try again when you're connected.",
+    "@onThisDayFailed": {
+        "description": "Shown on the On this day page when nothing was found and a source couldn't be reached"
+    },
+    "mobileBitrateTitle": "Quality on mobile data",
+    "@mobileBitrateTitle": {
+        "description": "Title of the setting for the streaming quality on mobile data"
+    },
+    "mobileBitrateSubtitle": "Stream songs smaller on mobile data, to use less of it. Downloaded songs play as they are.",
+    "@mobileBitrateSubtitle": {
+        "description": "Explanation of the setting for the streaming quality on mobile data"
+    },
+    "mobileBitrateSame": "Same as on Wi-Fi",
+    "@mobileBitrateSame": {
+        "description": "Choice for the streaming quality on mobile data: no difference"
+    },
+    "mobileBitrateOption": "{kbps} kbps, about {megabytes} MB an hour",
+    "@mobileBitrateOption": {
+        "description": "Choice for the streaming quality on mobile data",
+        "placeholders": {
+            "kbps": {
+                "type": "int"
+            },
+            "megabytes": {
+                "type": "int"
+            }
+        }
+    },
+    "findPlaylist": "Find a playlist",
+    "@findPlaylist": {
+        "description": "Hint in the box to find a playlist by its name"
+    },
+    "findInPlaylist": "Find in this playlist",
+    "@findInPlaylist": {
+        "description": "Button and hint of the box to find a song within a playlist"
+    },
+    "recentPlaylists": "Last used",
+    "@recentPlaylists": {
+        "description": "Heading above the playlists songs were last added to"
+    },
+    "otherPlaylists": "Other playlists",
+    "@otherPlaylists": {
+        "description": "Heading above the playlists that weren't used lately"
+    },
+    "undo": "Undo",
+    "@undo": {
+        "description": "Button on a message, which takes back what was just done"
+    },
+    "queueCleared": "Queue cleared",
+    "@queueCleared": {
+        "description": "Message after clearing the queue, with an Undo button"
+    },
+    "removedFromQueue": "Removed {song} from the queue",
+    "@removedFromQueue": {
+        "description": "Message after taking a song out of the queue, with an Undo button",
+        "placeholders": {
+            "song": {
+                "type": "String"
+            }
+        }
+    },
+    "undoTooLate": "The queue has changed since",
+    "@undoTooLate": {
+        "description": "Message when Undo came too late to put a song back in the queue"
+    },
+    "nothingToPlay": "There's nothing to play here",
+    "@nothingToPlay": {
+        "description": "Message when Play or Shuffle was tapped for something without songs"
+    },
+    "trackMenuSimilar": "More music like this",
+    "@trackMenuSimilar": {
+        "description": "Group in a song's menu: mixes that start from it"
+    },
+    "trackMenuKaraoke": "Karaoke",
+    "@trackMenuKaraoke": {
+        "description": "Group in a song's menu: preparing versions without vocals or drums"
+    },
+    "trackMenuTaste": "Genres and choices",
+    "@trackMenuTaste": {
+        "description": "Group in a song's menu: its genres, blocking its artist, and when it may play"
+    },
+    "trackMenuQueue": "Queue",
+    "@trackMenuQueue": {
+        "description": "Group in a song's menu: what can be done with the whole queue"
+    },
+    "trackMenuMore": "More",
+    "@trackMenuMore": {
+        "description": "Group in a song's menu: sharing, details and deleting"
+    },
+    "openSideMenu": "Open the side menu",
+    "@openSideMenu": {
+        "description": "Spoken name of the app's icon at the top, which opens the side menu"
+    },
+    "radioOn": "Radio",
+    "@radioOn": {
+        "description": "Switch that turns Radio on: songs that fit keep following when the queue runs out"
+    },
+    "radioOnHelp": "Keeps adding songs that fit when the queue runs out",
+    "@radioOnHelp": {
+        "description": "Explanation of the switch that turns Radio on"
+    },
+    "radioTuning": "What Radio plays",
+    "@radioTuning": {
+        "description": "Heading above the settings of what Radio plays"
+    },
+    "forYou": "For you",
+    "@forYou": {
+        "description": "Row on Home with mixes made for the listener, and the switch for it"
+    },
+    "forYouHelp": "Two mixes on Home, new each week: old favorites you stopped playing, and songs you never played",
+    "@forYouHelp": {
+        "description": "Explanation of the switch for the For you row"
+    },
+    "forYouHide": "Hide For you",
+    "@forYouHide": {
+        "description": "Button that takes the For you row off Home"
+    },
+    "forYouHidden": "Hidden. You can turn it back on in Settings, under Home screen",
+    "@forYouHidden": {
+        "description": "Message after hiding the For you row"
+    },
+    "forYouOldFavorites": "Old favorites",
+    "@forYouOldFavorites": {
+        "description": "Name of a mix of songs that were played often, but not lately"
+    },
+    "forYouOldFavoritesHelp": "Not played for a while",
+    "@forYouOldFavoritesHelp": {
+        "description": "Explanation under the mix of old favorites"
+    },
+    "forYouNewToYou": "New to you",
+    "@forYouNewToYou": {
+        "description": "Name of a mix of songs never played that fit the listener's taste"
+    },
+    "forYouNewToYouHelp": "Never played, but your taste",
+    "@forYouNewToYouHelp": {
+        "description": "Explanation under the mix of songs never played"
+    }
 }

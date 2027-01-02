@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:finamp/extensions/localizations.dart';
+import 'package:finamp/menus/components/menuEntries/menu_group_entry.dart';
 import 'package:finamp/menus/play_order_menu.dart';
 import 'package:finamp/menus/components/menuEntries/block_artist_menu_entry.dart';
 import 'package:finamp/menus/components/menuEntries/edit_genres_menu_entry.dart';
@@ -96,6 +98,8 @@ Future<void> showModalTrackMenu({
 
 enum SubMenu { speed, sleepTimer }
 
+enum _MenuGroup { queue, similar, karaoke, taste, more }
+
 class TrackMenu extends ConsumerStatefulWidget {
   static const routeName = "/track-menu";
 
@@ -138,6 +142,7 @@ class _TrackMenuState extends ConsumerState<TrackMenu> with TickerProviderStateM
   bool speedWidgetWasVisible = false;
   SubMenu? activeMenu;
   SubMenu? previousMenu;
+  _MenuGroup? _openGroup;
 
   double initialSheetExtent = 0.0;
   double inputStep = 0.9;
@@ -240,8 +245,11 @@ class _TrackMenuState extends ConsumerState<TrackMenu> with TickerProviderStateM
       queueItem = currentTrack;
     }
 
+    final l10n = context.l10n;
+    final genreItem = widget.queueItem ?? queueItem;
     return [
       if (widget.queueInfo != null) RestoreQueueMenuEntry(queueInfo: widget.queueInfo!),
+      RemoveFromQueueMenuEntry(queueItem: widget.queueItem),
       AddToPlaylistMenuEntry(item: playableItem, queueItem: queueItem),
       RemoveFromCurrentPlaylistMenuEntry(
         baseItem: widget.item,
@@ -250,30 +258,58 @@ class _TrackMenuState extends ConsumerState<TrackMenu> with TickerProviderStateM
         // Do not trigger on remove for playlist removal if we are in the queue
         onRemove: widget.queueItem == null ? widget.onRemoveFromList : null,
       ),
-      InstantMixMenuEntry(baseItem: widget.item),
-      MoreLikeThisMenuEntry(baseItem: widget.item),
-      // Only for the song playing, since the match plays right after it.
-      if (queueItem != null) GoodMatchNextMenuEntry(baseItem: widget.item),
-      PrepareKaraokeMenuEntry(item: widget.item),
-      PrepareKaraokeMenuEntry(item: widget.item, part: KaraokePart.drums),
-      PrepareKaraokeMenuEntry(item: widget.item, part: KaraokePart.both),
-      StartRadioMenuEntry(baseItem: widget.item),
-      AdaptiveDownloadLockDeleteMenuEntry(baseItem: widget.item),
-      RedownloadMenuEntry(baseItem: widget.item),
       ToggleFavoriteMenuEntry(baseItem: widget.item),
-      ShareCardMenuEntry(baseItem: widget.item),
-      NormalizationDetailsMenuEntry(item: widget.item),
-      DoesntFitGenreMenuEntry(item: widget.item, queueItem: widget.queueItem ?? queueItem),
-      NotForThisMoodMenuEntry(item: widget.item, queueItem: widget.queueItem ?? queueItem),
-      ListeningChoicesMenuEntry(item: widget.item),
-      BlockArtistMenuEntry(item: widget.item),
-      EditGenresMenuEntry(item: widget.item),
-      GenreAnswersMenuEntry(item: widget.item),
-      if (widget.showQueueActions) const MixMapMenuEntry(),
-      if (widget.showQueueActions) CreatePlaylistFromCurrentQueueMenuEntry(),
-      if (widget.showQueueActions) ClearQueueMenuEntry(baseItem: widget.item),
-      DeleteFromServerMenuEntry(baseItem: widget.item),
-      RemoveFromQueueMenuEntry(queueItem: widget.queueItem),
+      AdaptiveDownloadLockDeleteMenuEntry(baseItem: widget.item),
+      StartRadioMenuEntry(baseItem: widget.item),
+      if (widget.showQueueActions)
+        ..._group(_MenuGroup.queue, l10n.trackMenuQueue, TablerIcons.playlist, [
+          const MixMapMenuEntry(),
+          CreatePlaylistFromCurrentQueueMenuEntry(),
+          ClearQueueMenuEntry(baseItem: widget.item),
+        ]),
+      ..._group(_MenuGroup.similar, l10n.trackMenuSimilar, TablerIcons.compass, [
+        InstantMixMenuEntry(baseItem: widget.item),
+        MoreLikeThisMenuEntry(baseItem: widget.item),
+        // Only for the song playing, since the match plays right after it.
+        if (queueItem != null) GoodMatchNextMenuEntry(baseItem: widget.item),
+      ]),
+      ..._group(_MenuGroup.karaoke, l10n.trackMenuKaraoke, TablerIcons.microphone_2, [
+        PrepareKaraokeMenuEntry(item: widget.item),
+        PrepareKaraokeMenuEntry(item: widget.item, part: KaraokePart.drums),
+        PrepareKaraokeMenuEntry(item: widget.item, part: KaraokePart.both),
+      ]),
+      ..._group(_MenuGroup.taste, l10n.trackMenuTaste, TablerIcons.adjustments_heart, [
+        DoesntFitGenreMenuEntry(item: widget.item, queueItem: genreItem),
+        NotForThisMoodMenuEntry(item: widget.item, queueItem: genreItem),
+        ListeningChoicesMenuEntry(item: widget.item),
+        BlockArtistMenuEntry(item: widget.item),
+        EditGenresMenuEntry(item: widget.item),
+        GenreAnswersMenuEntry(item: widget.item),
+      ]),
+      ..._group(_MenuGroup.more, l10n.trackMenuMore, TablerIcons.dots, [
+        ShareCardMenuEntry(baseItem: widget.item),
+        NormalizationDetailsMenuEntry(item: widget.item),
+        RedownloadMenuEntry(baseItem: widget.item),
+        DeleteFromServerMenuEntry(baseItem: widget.item),
+      ]),
+    ];
+  }
+
+  /// The heading of a group of less used entries, followed by [entries] while it's open. Only one is at a time.
+  List<HideableMenuEntry> _group(_MenuGroup group, String title, IconData icon, List<HideableMenuEntry> entries) {
+    if (!entries.any((entry) => entry.isVisible)) return const [];
+    final open = _openGroup == group;
+    return [
+      MenuGroupEntry(
+        title: title,
+        icon: icon,
+        open: open,
+        onToggle: () {
+          FeedbackHelper.feedback(FeedbackType.selection);
+          setState(() => _openGroup = open ? null : group);
+        },
+      ),
+      if (open) ...entries,
     ];
   }
 

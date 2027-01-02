@@ -189,8 +189,11 @@ void main() {
     late Map<String, List<String>> shows;
     late Map<String, List<int>> failing;
     late Map<String, String> dates;
-    var broken = false;
+    var broken = false, allowed = true;
+    final unreachable = <String>{};
     setUp(() async {
+      allowed = true;
+      unreachable.clear();
       announced = [];
       dates = {};
       broken = false;
@@ -201,8 +204,9 @@ void main() {
       };
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
         if (broken) throw PlatformException(code: 'broken');
+        if (!allowed) return false;
         announced.add(((call.arguments as Map)['text'] as String).split(' · ').first);
-        return null;
+        return true;
       });
       await SharedPreferencesAsync().setString('concertsApiKey', 'key');
       final now = DateTime.now().millisecondsSinceEpoch;
@@ -218,6 +222,7 @@ void main() {
         () => ConcertService.check(notify: notify),
         () => MockClient((request) async {
           final artist = request.url.queryParameters['keyword']!;
+          if (unreachable.contains(artist)) throw const SocketException('Connection reset');
           final status = failing[artist]?.firstOrNull ?? 200;
           if (status != 200) failing[artist]!.removeAt(0);
           if (status != 200) return http.Response('', status);
@@ -280,6 +285,31 @@ void main() {
       await check();
       await check();
       expect(announced, ['c']);
+    });
+
+    test('are announced once notifications are allowed', () async {
+      await check();
+      shows['One'] = ['a', 'c'];
+      allowed = false;
+      await check();
+      expect(announced, isEmpty);
+      allowed = true;
+      await check();
+      await check();
+      expect(announced, ['c']);
+    });
+
+    test('of the others are still found when one artist could not be looked up', () async {
+      await check();
+      unreachable.add('One');
+      shows['Two'] = ['b', 'c'];
+      expect(await check(), unorderedEquals(['a', 'b', 'c']));
+      expect(announced, ['c']);
+      // Nobody could: then there was no check, and it's tried again sooner.
+      unreachable.add('Two');
+      final before = await ConcertService.lastCheck();
+      await expectLater(check(), throwsA(isA<SocketException>()));
+      expect(await ConcertService.lastCheck(), before);
     });
 
     test('postponed are not announced again after the first date', () async {

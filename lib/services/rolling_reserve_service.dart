@@ -141,6 +141,12 @@ class RollingReserveService {
     }
   }
 
+  /// Where song [id] is once it's kept, or null when nothing is kept: its original, or [hls] as it's converted now.
+  static Future<File?> keptFile(String id, {required bool hls}) async {
+    if (!enabled) return null;
+    return (await cache).file(musicKey(RadioPreferencesStore.scope, id, hls));
+  }
+
   static Future<File?> music(String id) async {
     if (!enabled) return null;
     final store = await cache;

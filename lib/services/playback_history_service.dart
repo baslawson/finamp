@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:finamp/services/streaming_quality.dart';
 import 'package:finamp/services/listening_log_service.dart';
 import 'package:finamp/services/listening_preferences.dart';
 import 'package:finamp/services/discord_rpc.dart';
@@ -883,7 +884,7 @@ class PlaybackHistoryService {
             : null,
         volumeLevel: (FinampSettingsHelper.finampSettings.currentVolume * 100).round(),
         repeatMode: _toJellyfinRepeatMode(_queueService.loopMode),
-        playMethod: item.item.extras?["shouldTranscode"] as bool? ?? false ? "Transcode" : "DirectPlay",
+        playMethod: StreamingQuality.transcoded(item) ? "Transcode" : "DirectPlay",
         playbackOrder: _queueService.playbackOrder == FinampPlaybackOrder.shuffled ? "Shuffle" : "Default",
         nowPlayingQueue: getQueueToReport(includeNowPlayingQueue: includeNowPlayingQueue),
         playlistItemId: _queueService.getQueue().source.id,
@@ -922,7 +923,7 @@ class PlaybackHistoryService {
             ? _currentTrack!.startTime.millisecondsSinceEpoch * 1000 * 10
             : null,
         volumeLevel: (FinampSettingsHelper.finampSettings.currentVolume * 100).round(),
-        playMethod: currentTrack.item.extras!["shouldTranscode"] as bool? ?? false ? "Transcode" : "DirectPlay",
+        playMethod: StreamingQuality.transcoded(currentTrack) ? "Transcode" : "DirectPlay",
         playbackOrder: _queueService.playbackOrder == FinampPlaybackOrder.shuffled ? "Shuffle" : "Default",
         repeatMode: _toJellyfinRepeatMode(_queueService.loopMode),
         nowPlayingQueue: getQueueToReport(includeNowPlayingQueue: includeNowPlayingQueue),

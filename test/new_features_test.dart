@@ -25,6 +25,26 @@ void main() {
       expect(OnThisDayService.isAround(DateTime(2026, 10, 17), now, 0), isFalse);
     });
 
+    test("counts days across New Year, with the year they're nearest to", () {
+      final now = DateTime(2026, 1, 1, 9), before = DateTime(2024, 12, 30), eve = DateTime(2026, 12, 31);
+      expect(OnThisDayService.isAround(before, now, 3), isTrue);
+      expect(OnThisDayService.isAround(before, now, 1), isFalse);
+      expect(OnThisDayService.isAround(DateTime(2025, 12, 30), now, 3), isFalse, reason: "two days ago");
+      expect(OnThisDayService.isAround(DateTime(2026, 1, 2), eve, 3), isTrue);
+      final play = (time: before, title: "Song", artist: "X", trackId: null);
+      expect(OnThisDayService.group([play], now: now).single.year, 2025);
+    });
+
+    test("one song from two places is one, also when only one of them knows the artist", () {
+      final years = OnThisDayService.group([
+        (time: DateTime(2024, 10, 17), title: "Song", artist: "", trackId: "a"),
+        (time: DateTime(2024, 10, 17), title: "Song", artist: "Various Artists", trackId: null),
+        (time: DateTime(2024, 10, 17), title: "Song", artist: "X", trackId: null),
+      ]);
+      expect(years.single.songs.single.plays, 3);
+      expect(years.single.songs.single.artist, "X");
+    });
+
     test("groups by year and song, most played first", () {
       final years = OnThisDayService.group([
         (time: DateTime(2023, 10, 17), title: "Song A", artist: "X", trackId: null),

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:finamp/components/load_failed.dart';
 import 'package:finamp/components/Buttons/simple_button.dart';
 import 'package:finamp/components/GenreScreen/genre_count_column.dart';
 import 'package:finamp/components/MusicScreen/item_wrapper.dart';
@@ -139,6 +140,7 @@ class _GenreScreenContentState extends ConsumerState<GenreScreenContent> {
         artistsAsync.valueOrNull ?? (null, null, null, null);
 
     final isLoading = tracks == null || albums == null || artists == null;
+    final failure = loadFailure([tracksAsync, albumsAsync, artistsAsync]);
 
     /// We add the new disabled filters to a local set, which we actually use. That's because otherwise,
     /// we would re-enable deactivated filters once the user selects a different filter that's available.
@@ -401,7 +403,9 @@ class _GenreScreenContentState extends ConsumerState<GenreScreenContent> {
           SliverToBoxAdapter(
             child: Padding(
               padding: EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-              child: Center(child: CircularProgressIndicator.adaptive()),
+              child: failure == null
+                  ? Center(child: CircularProgressIndicator.adaptive())
+                  : LoadFailed(error: failure, onRetry: () => ref.invalidate(genreCuratedItemsProvider)),
             ),
           ),
       ],

@@ -7,6 +7,8 @@ import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/services/listening_log_service.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -112,15 +114,17 @@ void main() {
 
   test('it is counted by Last.fm and ListenBrainz too, when long enough', () async {
     await SharedPreferencesAsync().setString('scrobbleListenBrainzToken', 'token');
-    for (final (name, seconds) in [('short', 60), ('long', 130)]) {
-      ListeningLogService.keep(_listen(name), Duration(seconds: seconds));
-      await ListeningLogService.logKept();
-    }
     final queue = File('${_folder.path}/scrobble_queue.jsonl');
-    for (var i = 0; i < 100 && !queue.existsSync(); i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await http.runWithClient(() async {
+      for (final (name, seconds) in [('short', 60), ('long', 130)]) {
+        ListeningLogService.keep(_listen(name), Duration(seconds: seconds));
+        await ListeningLogService.logKept();
+      }
+      for (var i = 0; i < 100 && !queue.existsSync(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }, () => MockClient((_) async => throw const SocketException('No connection')));
     final waiting = queue.readAsStringSync();
     expect(waiting, contains('long'));
     expect(waiting, isNot(contains('short')));

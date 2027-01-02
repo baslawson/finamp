@@ -21,7 +21,6 @@ import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/smart_playlist_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
 import 'package:hive_ce_flutter/adapters.dart';
@@ -407,11 +406,11 @@ void main() {
         home: const SmartPlaylistsScreen(),
       ),
     );
-    for (var i = 0; i < 50 && find.byIcon(TablerIcons.player_play).evaluate().isEmpty; i++) {
+    for (var i = 0; i < 50 && find.byType(ListTile).evaluate().isEmpty; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump();
     }
-    await tester.tap(find.byIcon(TablerIcons.player_play));
+    await tester.tap(find.byType(ListTile));
     for (var i = 0; i < 50 && find.byType(SnackBar).evaluate().isEmpty; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump(const Duration(milliseconds: 20));

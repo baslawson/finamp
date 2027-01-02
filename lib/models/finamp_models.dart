@@ -116,6 +116,7 @@ class DefaultSettings {
   static const Color? accentColor = null;
   static const shouldTranscode = false;
   static const transcodeBitrate = 320000;
+  static const mobileBitrate = 0;
   static const androidStopForegroundOnPause = true;
   static const onlyShowFavorites = false;
   static const trackShuffleItemCount = 250;
@@ -342,6 +343,7 @@ class FinampSettings {
     this.shuffleRandomness = DefaultSettings.shuffleRandomness,
     this.volumeNormalizationActive = DefaultSettings.volumeNormalizationActive,
     this.normalizationLevel = 1,
+    this.mobileBitrate = DefaultSettings.mobileBitrate,
     this.volumeNormalizationIOSBaseGain = DefaultSettings.volumeNormalizationIOSBaseGain,
     this.volumeNormalizationMode = DefaultSettings.volumeNormalizationMode,
     this.playbackSpeedVisibility = DefaultSettings.playbackSpeedVisibility,
@@ -515,6 +517,10 @@ class FinampSettings {
   /// How far generated mixes and shuffles may depart from their incoming order.
   @HiveField(161, defaultValue: DefaultSettings.shuffleRandomness)
   int shuffleRandomness;
+
+  /// The bitrate to stream at on mobile data, or 0 for the same as anywhere else.
+  @HiveField(163, defaultValue: DefaultSettings.mobileBitrate)
+  int mobileBitrate;
 
   /// Quiet (-19), Normal (-14), Loud (-11 LUFS). Older settings default to Normal.
   @HiveField(162, defaultValue: 1)

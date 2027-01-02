@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:finamp/services/streaming_quality.dart';
 import 'package:finamp/components/SettingsScreen/finamp_settings_dropdown.dart';
 import 'package:finamp/components/TranscodingSettingsScreen/bitrate_selector.dart';
 import 'package:finamp/components/TranscodingSettingsScreen/transcode_switch.dart';
@@ -37,12 +38,45 @@ class _TranscodingSettingsScreenState extends State<TranscodingSettingsScreen> {
           const TranscodeSwitch(),
           const StreamingTranscodingFormatDropdownListTile(),
           const BitrateSelector(),
+          if (Platform.isAndroid) const MobileBitrateDropdownListTile(),
           Divider(),
           const DownloadTranscodeEnableDropdownListTile(),
           const DownloadTranscodeCodecDropdownListTile(),
           const DownloadBitrateSelector(),
           Divider(),
           const MultichannelHandlingSelector(),
+        ],
+      ),
+    );
+  }
+}
+
+/// How songs stream on mobile data.
+class MobileBitrateDropdownListTile extends ConsumerWidget {
+  const MobileBitrateDropdownListTile({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
+    return ListTile(
+      title: Text(l10n.mobileBitrateTitle),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(l10n.mobileBitrateSubtitle),
+          FinampSettingsDropdown<int>(
+            dropdownItems: [
+              for (final bitrate in StreamingQuality.mobileBitrates)
+                DropdownMenuEntry<int>(
+                  value: bitrate,
+                  label: bitrate == 0
+                      ? l10n.mobileBitrateSame
+                      : l10n.mobileBitrateOption(bitrate ~/ 1000, (bitrate * 3600 / 8 / 1000000).round()),
+                ),
+            ],
+            selectedValue: ref.watch(finampSettingsProvider.mobileBitrate),
+            onSelected: FinampSetters.setMobileBitrate.ifNonNull,
+          ),
         ],
       ),
     );

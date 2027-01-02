@@ -13,6 +13,8 @@
    <locale android:name="fa"/>
    <locale android:name="fi"/>
    <locale android:name="fr"/>
+   <locale android:name="gl"/>
+   <locale android:name="he"/>
    <locale android:name="hi"/>
    <locale android:name="hr"/>
    <locale android:name="hu"/>
@@ -26,6 +28,7 @@
    <locale android:name="pt-BR"/>
    <locale android:name="ro"/>
    <locale android:name="ru"/>
+   <locale android:name="sk"/>
    <locale android:name="sl"/>
    <locale android:name="sr"/>
    <locale android:name="sv"/>

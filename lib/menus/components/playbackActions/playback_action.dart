@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/services/feedback_helper.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,7 +23,7 @@ class PlaybackAction extends ConsumerWidget {
 
   final IconData icon;
   final String? value;
-  final void Function() onPressed;
+  final FutureOr<void> Function() onPressed;
   final void Function()? onLongPress;
   final String label;
   final Color iconColor;
@@ -94,7 +97,7 @@ class PlaybackAction extends ConsumerWidget {
         onPressed: enabled
             ? () {
                 FeedbackHelper.feedback(FeedbackType.selection);
-                onPressed();
+                unawaited(GlobalSnackbar.trying(onPressed));
               }
             : null,
         onLongPress: onLongPress,

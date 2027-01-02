@@ -232,6 +232,32 @@ void main() {
     expect(UpdateService.state.value.stage, UpdateStage.failed);
   });
 
+  test("a download that lost its connection is taken up when the app is back", () async {
+    var connected = false;
+    final ranges = <String?>[];
+    UpdateService.client = () => MockClient.streaming((request, body) async {
+      if (request.url.host == "api.github.com") {
+        return http.StreamedResponse(Stream.value(utf8.encode(jsonEncode(release()))), 200);
+      }
+      ranges.add(request.headers["Range"]);
+      if (!connected && ranges.length == 1) return http.StreamedResponse(dropped(apk.sublist(0, 9)), 200);
+      if (!connected) throw const SocketException("Failed host lookup");
+      return http.StreamedResponse(Stream.value(apk.sublist(9)), 206);
+    });
+    await UpdateService.runAutomatically();
+    expect(UpdateService.state.value.stage, UpdateStage.failed);
+
+    connected = true;
+    await UpdateService.carryOn();
+    expect(ranges.last, "bytes=9-");
+    expect(UpdateService.state.value.stage, UpdateStage.ready);
+
+    // Nothing left to take up.
+    final asked = ranges.length;
+    await UpdateService.carryOn();
+    expect(ranges, hasLength(asked));
+  });
+
   test("a server sending the whole file again after a drop starts it over", () async {
     var answers = 0;
     UpdateService.client = () => MockClient.streaming((request, body) async {

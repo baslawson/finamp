@@ -33,6 +33,7 @@ import 'package:finamp/services/radio_service_helper.dart';
 import 'package:finamp/services/radio_tuning.dart';
 import 'package:finamp/utils/run_again.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show SnackBarAction;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:get_it/get_it.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
@@ -607,6 +608,8 @@ class QueueService {
     bool Function()? keepPlaying,
     bool Function()? stillPlaying,
     List<({String id, jellyfin_models.BaseItemId track})>? reloadedEntries,
+    // Whether to play it right away, for a queue that was only just gone: null as it's set for restored ones.
+    bool? beginPlaying,
   }) async {
     final playbackHistoryService = GetIt.instance<PlaybackHistoryService>();
     if (_savedQueueState == SavedQueueState.loading) {
@@ -632,7 +635,7 @@ class QueueService {
 
       // If queue source is playlist, fetch via parent to retrieve metadata needed
       // for removal from playlist via queueItem
-      if (!FinampSettingsHelper.finampSettings.isOffline) {
+      if (!FinampSettingsHelper.finampSettings.isOffline && beginPlaying == null) {
         for (final source in info.sourceList.where((x) => x.type == QueueItemSourceType.playlist)) {
           try {
             // Only id and type are really needed to fetch child items.  Full base item will be fetched later.
@@ -752,13 +755,14 @@ class QueueService {
           initialIndex: curCount > 0 || queueCount > 0 || nextCount > 0 ? prevCount : 0,
           nextUpLength: curCount == 0 ? max(0, nextCount - 1) : nextCount,
           shuffleOrder: order,
-          initialSeekPosition: (info.currentTrackSeek ?? 0) > (isReload ? 500 : 5000) && curCount > 0
+          initialSeekPosition:
+              (info.currentTrackSeek ?? 0) > (isReload || beginPlaying != null ? 500 : 5000) && curCount > 0
               ? Duration(milliseconds: info.currentTrackSeek!)
               : null,
           order: order == null ? FinampPlaybackOrder.linear : FinampPlaybackOrder.shuffled,
           beginPlaying: isReload
               ? (keepPlaying?.call() ?? (_audioHandler.playbackState.valueOrNull?.playing ?? false))
-              : (FinampSettingsHelper.finampSettings.autoplayRestoredQueue && droppedTracks == 0),
+              : beginPlaying ?? (FinampSettingsHelper.finampSettings.autoplayRestoredQueue && droppedTracks == 0),
           source: info.source.withItem(idMap[jellyfin_models.BaseItemId(info.source.id)]),
         );
       }
@@ -869,6 +873,11 @@ class QueueService {
       case GroupedPlayableSlice():
       case PreCachedPlayableSlice() when slice.shuffleState == SliceShuffleState.playerShuffled:
         final base = await slice.resolve();
+        if (base.items.isEmpty) {
+          // What's playing plays on.
+          _sayNothingToPlay();
+          return;
+        }
         final order = switch (base.shuffleState) {
           SliceShuffleState.preShuffled => FinampPlaybackOrder.linear,
           SliceShuffleState.playerShuffled => FinampPlaybackOrder.shuffled,
@@ -1265,6 +1274,7 @@ class QueueService {
 
       if (newItems.isEmpty) {
         _queueServiceLogger.warning("No tracks could be prepared for playback. Source: $source");
+        if (!isRestoredQueue && !isReload) _sayNothingToPlay();
         return false;
       }
       // As late as possible: from here on the queue is replaced.
@@ -1482,6 +1492,7 @@ class QueueService {
       return applied;
     } catch (e) {
       _queueServiceLogger.severe("Error while initializing queue: $e", e);
+      if (!isRestoredQueue && !isReload) GlobalSnackbar.actionFailed(e);
       return false;
     } finally {
       // Once settled, listeners that waited for the new queue see it.
@@ -1583,6 +1594,54 @@ class QueueService {
     return;
   }
 
+  /// Clears the queue as the listener asked, with a button to get it back.
+  Future<Future<void> Function()?> clearQueueUndoably() async {
+    final queue = getQueue();
+    if (queue.trackCount == 0) {
+      await withRadioLock(stopAndClearQueue);
+      return null;
+    }
+    final info = _storable(queue, position: _audioHandler.playbackPosition);
+    final playing = _audioHandler.playbackState.valueOrNull?.playing ?? false;
+    // Now, as the lists in [queue] are emptied too. With these there's nothing to ask the server for.
+    final items = {
+      for (final item in queue.fullQueue) ...{
+        ?item.source.item?.id: ?item.source.item,
+        item.baseItem.id: item.baseItem,
+      },
+    };
+    await withRadioLock(stopAndClearQueue);
+    Future<void> undo() => bringBack(info, items, playing: playing);
+    GlobalSnackbar.message(
+      (scaffold) => AppLocalizations.of(scaffold)!.queueCleared,
+      action: (scaffold) =>
+          SnackBarAction(label: AppLocalizations.of(scaffold)!.undo, onPressed: () => GlobalSnackbar.trying(undo)),
+    );
+    return undo;
+  }
+
+  /// Puts the queue saved as [info] before it was cleared back, with its songs' [items].
+  @visibleForTesting
+  Future<void> bringBack(
+    FinampStorableQueueInfo info,
+    Map<jellyfin_models.BaseItemId, jellyfin_models.BaseItemDto> items, {
+    required bool playing,
+  }) async {
+    // Something else was started meanwhile, or someone else logged in: that stands.
+    if (getQueue().trackCount > 0 || info.userId != _currentUserId) return;
+    await loadSavedQueue(info, existingItems: items, beginPlaying: playing);
+    // It was this one until a moment ago. Saved at once, as the empty one was, and nothing else does that while paused.
+    if (_savedQueueState == SavedQueueState.pendingSave && getQueue().trackCount > 0) {
+      _savedQueueState = SavedQueueState.saving;
+      saveNow();
+    }
+  }
+
+  FinampStorableQueueInfo _storable(FinampQueueInfo queue, {Duration? position}) =>
+      FinampStorableQueueInfo.fromQueueInfo(queue, position?.inMilliseconds, playbackOrder, [
+        ..._latestShuffleIndices,
+      ], userId: _currentUserId);
+
   List<jellyfin_models.BaseItemDto> _prepareGeneratedSlice(
     BasePlayableSlice slice, {
     jellyfin_models.BaseItemDto? previous,
@@ -1606,11 +1665,23 @@ class QueueService {
     return ArtistSpacing.generated(items, slice.source, previous: previous, keepFirst: pinFirst);
   }
 
-  Future<void> addToQueue(PlayableSlice slice, {jellyfin_models.BaseItemDto? afterTrack}) async {
-    if (_audioHandler.audioSources.isEmpty) {
-      return _startSlicePlayback(slice: slice, beginPlaying: false, byHand: true);
-    }
-    await _appendToQueue(slice, afterTrack: afterTrack, byHand: true);
+  static void _sayNothingToPlay() => GlobalSnackbar.message((scaffold) => AppLocalizations.of(scaffold)!.nothingToPlay);
+
+  /// Starts a queue that was empty with what's added to it. Returns whether there's anything in it now; if not, that
+  /// has been said.
+  Future<bool> _startWithAdded(PlayableSlice slice) async {
+    final before = _playbackRequests;
+    await _startSlicePlayback(slice: slice, beginPlaying: false, byHand: true);
+    // Not when something else was started meanwhile: that's what is in it then.
+    return _playbackRequests == before + 1 && _audioHandler.audioSources.isNotEmpty;
+  }
+
+  /// Returns whether anything was added. If not, that has been said.
+  Future<bool> addToQueue(PlayableSlice slice, {jellyfin_models.BaseItemDto? afterTrack}) async {
+    if (_audioHandler.audioSources.isEmpty) return _startWithAdded(slice);
+    final added = await _appendToQueue(slice, afterTrack: afterTrack, byHand: true);
+    if (added.isEmpty) _sayNothingToPlay();
+    return added.isNotEmpty;
   }
 
   /// The queue entries the listener added themselves: blocking an artist later leaves them in.
@@ -1694,13 +1765,15 @@ class QueueService {
     }
   }
 
-  Future<void> addNext(PlayableSlice slice) async {
-    if (_audioHandler.audioSources.isEmpty) {
-      return _startSlicePlayback(slice: slice, beginPlaying: false, byHand: true);
-    }
+  /// Returns whether anything was added. If not, that has been said.
+  Future<bool> addNext(PlayableSlice slice) async {
+    if (_audioHandler.audioSources.isEmpty) return _startWithAdded(slice);
     final baseSlice = await slice.resolve(preShuffle: true);
     final items = _prepareGeneratedSlice(baseSlice, previous: getCurrentTrack()?.baseItem);
-    if (items.isEmpty) return;
+    if (items.isEmpty) {
+      _sayNothingToPlay();
+      return false;
+    }
 
     try {
       if (_savedQueueState == SavedQueueState.pendingSave) {
@@ -1726,16 +1799,16 @@ class QueueService {
       _addedByHand.addAll(queueItems.map((item) => item.id));
 
       _buildQueueFromNativePlayerQueue(); // update internal queues
+      return true;
     } catch (e) {
       _queueServiceLogger.severe(e);
       rethrow;
     }
   }
 
-  Future<void> addToNextUp(PlayableSlice slice) async {
-    if (_audioHandler.audioSources.isEmpty) {
-      return _startSlicePlayback(slice: slice, beginPlaying: false, byHand: true);
-    }
+  /// Returns whether anything was added. If not, that has been said.
+  Future<bool> addToNextUp(PlayableSlice slice) async {
+    if (_audioHandler.audioSources.isEmpty) return _startWithAdded(slice);
     final baseSlice = await slice.resolve(preShuffle: true);
     final info = getQueue();
     final previous = (info.nextUp.lastOrNull ?? info.currentTrack)?.baseItem;
@@ -1744,7 +1817,10 @@ class QueueService {
       items = await ServerHealthGuard.filter(items);
       items = ArtistSpacing.generated(items, slice.source, previous: previous);
     }
-    if (items.isEmpty) return;
+    if (items.isEmpty) {
+      _sayNothingToPlay();
+      return false;
+    }
 
     try {
       if (_savedQueueState == SavedQueueState.pendingSave) {
@@ -1772,6 +1848,7 @@ class QueueService {
       _addedByHand.addAll(queueItems.map((item) => item.id));
 
       _buildQueueFromNativePlayerQueue(); // update internal queues
+      return true;
     } catch (e) {
       _queueServiceLogger.severe(e);
       rethrow;
@@ -1902,7 +1979,9 @@ class QueueService {
     }
     if (!_isQueue(queueId)) return;
     final slice = PlayableSlice.simple(items, source);
-    if (_audioHandler.audioSources.isEmpty) return addToQueue(slice);
+    if (_audioHandler.audioSources.isEmpty) {
+      return _startSlicePlayback(slice: slice, beginPlaying: false, byHand: true);
+    }
     // Checked again right before the songs go in.
     await _appendToQueue(slice, isCurrent: () => _isQueue(queueId));
   }
@@ -2016,6 +2095,62 @@ class QueueService {
     int adjustedQueueIndex = getActualIndexByLinearIndex(_currentQueueIndex + offset);
 
     await _audioHandler.removeFinampQueueItemAt(adjustedQueueIndex);
+    _buildQueueFromNativePlayerQueue();
+  }
+
+  /// Takes the song at [offset] out of the queue as the listener asked, with a button to put it back.
+  Future<void> removeUndoably(int offset) async {
+    final info = getQueue();
+    final songs = info.fullQueue;
+    final place = info.previousTracks.length + offset;
+    final item = songs.elementAtOrNull(place);
+    if (item == null || offset == 0) return removeAtOffset(offset);
+    final actual = getActualIndexByLinearIndex(place);
+    await removeAtOffset(offset);
+    GlobalSnackbar.message(
+      (scaffold) => AppLocalizations.of(scaffold)!.removedFromQueue(item.baseItem.name ?? ""),
+      action: (scaffold) => SnackBarAction(
+        label: AppLocalizations.of(scaffold)!.undo,
+        onPressed: () => GlobalSnackbar.trying(
+          () =>
+              putBack(item, queueId: info.id, actual: actual, before: [for (final song in songs.take(place)) song.id]),
+        ),
+      ),
+    );
+  }
+
+  /// Puts [item] back in the queue, after the last one of those [before] it that's still there, and in the player at
+  /// [actual], where it was.
+  @visibleForTesting
+  Future<void> putBack(
+    FinampQueueItem item, {
+    required String queueId,
+    required int actual,
+    required List<String> before,
+  }) async {
+    for (var work = _orderWork; work != null; work = _orderWork) {
+      await work;
+    }
+    if (!_isQueue(queueId)) {
+      GlobalSnackbar.message((scaffold) => AppLocalizations.of(scaffold)!.undoTooLate);
+      return;
+    }
+    final earlier = before.toSet();
+    int place() => getQueue().fullQueue.lastIndexWhere((song) => earlier.contains(song.id)) + 1;
+    if (playbackOrder != FinampPlaybackOrder.shuffled) {
+      await _audioHandler.insertFinampQueueItems(place(), [item], isCurrent: () => _isQueue(queueId));
+    } else {
+      final at = min(actual, _audioHandler.audioSources.length);
+      await _audioHandler.insertFinampQueueItems(at, [item], isCurrent: () => _isQueue(queueId));
+      _buildQueueFromNativePlayerQueue(logUpdate: false);
+      // The player has put it somewhere in the shuffled order.
+      final order = [..._shuffleOrder.indices];
+      final ids = [for (final index in order) (_audioHandler.sequenceState.sequence[index].tag as FinampQueueItem).id];
+      final from = ids.indexOf(item.id);
+      if (from < 0) return;
+      final to = (ids..removeAt(from)).lastIndexWhere(earlier.contains) + 1;
+      if (from != to) await _shuffle(order..insert(to, order.removeAt(from)));
+    }
     _buildQueueFromNativePlayerQueue();
   }
 

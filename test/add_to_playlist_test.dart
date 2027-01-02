@@ -276,6 +276,68 @@ void main() {
     await finish(tester);
   });
 
+  testWidgets("a playlist ticked just before searching on can't get the song twice", (tester) async {
+    downloads.included = null;
+    final lists = [
+      for (var i = 0; i < 9; i++) BaseItemDto(id: BaseItemId('$i'), name: 'List $i', type: 'Playlist', childCount: 0),
+    ];
+    await tester.pumpWidget(
+      app(
+        CustomScrollView(
+          slivers: [AddToPlaylistList(itemsToAdd: [song], playlistsFuture: Future.value(lists))],
+        ),
+      ),
+    );
+    await settle(tester);
+    await tester.tap(find.text('List 1'));
+    await tester.pump();
+    Future<void> search(String text) async {
+      await tester.enterText(find.byType(TextField), text);
+      await settle(tester);
+    }
+
+    await search('2');
+    expect(find.text('List 1'), findsNothing);
+    await search('1');
+    await tester.tap(find.text('List 1'));
+    await settle(tester);
+    // It's added while the list isn't shown.
+    await search('2');
+    server.answer.complete();
+    await settle(tester);
+    expect(server.added, ['song']);
+    await search('1');
+    expect(find.byIcon(TablerIcons.circle_check_filled), findsOneWidget);
+    expect(server.added, ['song']);
+    await finish(tester);
+  });
+
+  testWidgets("playlists that can't be loaded say why, and can be asked for again", (tester) async {
+    await tester.pumpWidget(
+      app(
+        CustomScrollView(
+          slivers: [
+            AddToPlaylistList(
+              itemsToAdd: [song],
+              playlistsFuture: Future.delayed(
+                const Duration(milliseconds: 1),
+                () => throw const SocketException('Failed host lookup'),
+              ),
+              reload: () async => [BaseItemDto(id: const BaseItemId('1'), name: 'Mine', type: 'Playlist')],
+            ),
+          ],
+        ),
+      ),
+    );
+    await settle(tester);
+    expect(find.text(l10n.connectionFailed), findsOneWidget);
+    await tester.tap(find.text(l10n.retry));
+    await settle(tester);
+    expect(find.text('Mine'), findsOneWidget);
+    expect(find.text(l10n.connectionFailed), findsNothing);
+    await finish(tester);
+  });
+
   group("a new playlist", () {
     Future<void> create(WidgetTester tester, {String type = 'Audio'}) async {
       server.answer.complete();

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/services/concert_service.dart';
@@ -25,6 +27,11 @@ class _ConcertsScreenState extends State<ConcertsScreen> {
   bool _checking = false;
   List<Concert> _concerts = [];
 
+  (String, String, String) get _typed => (_apiKey.text, _country.text, _city.text);
+
+  /// What was [_typed] when last saved.
+  (String, String, String)? _saved;
+
   @override
   void initState() {
     super.initState();
@@ -33,6 +40,8 @@ class _ConcertsScreenState extends State<ConcertsScreen> {
 
   @override
   void dispose() {
+    // Typed without pressing Done.
+    if (_loaded && _typed != _saved) unawaited(_save());
     _apiKey.dispose();
     _country.dispose();
     _city.dispose();
@@ -50,18 +59,23 @@ class _ConcertsScreenState extends State<ConcertsScreen> {
       _notify = settings.notify;
       _concerts = concerts;
       _loaded = true;
+      _saved = _typed;
     });
   }
 
-  Future<void> _save() => ConcertService.saveSettings((
-    apiKey: _apiKey.text,
-    countryCode: _country.text.isEmpty ? "US" : _country.text,
-    city: _city.text,
-    notify: _notify,
-  ));
+  Future<void> _save() {
+    _saved = _typed;
+    return ConcertService.saveSettings((
+      apiKey: _apiKey.text,
+      countryCode: _country.text.isEmpty ? "US" : _country.text,
+      city: _city.text,
+      notify: _notify,
+    ));
+  }
 
   Future<void> _check() async {
     await _save();
+    if (!mounted) return;
     setState(() => _checking = true);
     try {
       final concerts = await ConcertService.check(notify: false);

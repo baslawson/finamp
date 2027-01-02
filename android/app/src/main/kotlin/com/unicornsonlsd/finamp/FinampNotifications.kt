@@ -80,13 +80,24 @@ object FinampNotifications {
     /** Whether an update notification would show: notifications allowed, and its channel not switched off. */
     fun updatesAllowed(context: Context): Boolean {
         updatesChannel(context)
+        return allowed(context, UPDATES_CHANNEL)
+    }
+
+    private fun allowed(context: Context, channel: String): Boolean {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-            manager(context).getNotificationChannel(UPDATES_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+            manager(context).getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     /** Tells about a new Finamp+ version; tapping it opens the Updates page. */
-    fun updateAvailable(context: Context, tag: String) {
+    fun updateAvailable(context: Context, tag: String) =
+        aboutUpdate(context, "Finamp+ $tag is available", "Tap to see what's new and update")
+
+    /** An update that finished downloading while the app was away. */
+    fun updateReady(context: Context, tag: String) =
+        aboutUpdate(context, "Finamp+ $tag is downloaded", "Tap to install it")
+
+    private fun aboutUpdate(context: Context, title: String, text: String) {
         updatesChannel(context)
         val open = PendingIntent.getActivity(
             context,
@@ -100,8 +111,8 @@ object FinampNotifications {
             UPDATE_ID,
             NotificationCompat.Builder(context, UPDATES_CHANNEL)
                 .setSmallIcon(R.mipmap.white)
-                .setContentTitle("Finamp+ $tag is available")
-                .setContentText("Tap to see what's new and update")
+                .setContentTitle(title)
+                .setContentText(text)
                 .setAutoCancel(true)
                 .setContentIntent(open),
         )
@@ -128,13 +139,14 @@ object FinampNotifications {
         )
     }
 
-    /** Tells about a concert; tapping it opens the ticket page. */
-    fun concert(context: Context, id: Int, title: String, text: String, url: String?) {
+    /** Tells about a concert; tapping it opens the ticket page. Whether it showed: notifications can be off. */
+    fun concert(context: Context, id: Int, title: String, text: String, url: String?): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager(context).createNotificationChannel(
                 NotificationChannel(CONCERTS_CHANNEL, "Concert alerts", NotificationManager.IMPORTANCE_DEFAULT),
             )
         }
+        if (!allowed(context, CONCERTS_CHANNEL)) return false
         val intent = if (url != null) {
             PendingIntent.getActivity(
                 context,
@@ -156,5 +168,6 @@ object FinampNotifications {
                 .setAutoCancel(true)
                 .setContentIntent(intent),
         )
+        return true
     }
 }

@@ -376,6 +376,7 @@ bool isGeneratedSource(QueueItemSource source) =>
 const _generatedIds = {
   "aiDj",
   "rightNow",
+  "forYou",
   "onThisDay",
   "smartPlaylist",
   "smartShuffle",

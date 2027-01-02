@@ -160,6 +160,7 @@ class FinampSettingsHelper {
 
     finampSettingsTemp.shouldTranscode = DefaultSettings.shouldTranscode;
     FinampSetters.setTranscodeBitrate(DefaultSettings.transcodeBitrate);
+    finampSettingsTemp.mobileBitrate = DefaultSettings.mobileBitrate;
     finampSettingsTemp.transcodingStreamingFormat = DefaultSettings.transcodingStreamingFormat;
     finampSettingsTemp.shouldTranscodeDownloads = DefaultSettings.shouldTranscodeDownloads;
     finampSettingsTemp.downloadTranscodingCodec =

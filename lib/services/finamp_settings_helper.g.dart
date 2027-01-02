@@ -88,6 +88,12 @@ extension FinampSetters on FinampSettingsHelper {
     ).put("FinampSettings", finampSettingsTemp);
   }
 
+  static void setMobileBitrate(int newMobileBitrate) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.mobileBitrate = newMobileBitrate;
+    Hive.box<FinampSettings>("FinampSettings").put("FinampSettings", finampSettingsTemp);
+  }
+
   static void setShuffleRandomness(int newShuffleRandomness) {
     FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
     finampSettingsTemp.shuffleRandomness = newShuffleRandomness;
@@ -1361,6 +1367,8 @@ extension FinampSettingsProviderSelectors on StreamProvider<FinampSettings> {
   ProviderListenable<int> get trackShuffleItemCount => finampSettingsProvider
       .select((value) => value.requireValue.trackShuffleItemCount);
 
+  ProviderListenable<int> get mobileBitrate =>
+      finampSettingsProvider.select((value) => value.requireValue.mobileBitrate);
   ProviderListenable<int> get shuffleRandomness => finampSettingsProvider
       .select((value) => value.requireValue.shuffleRandomness);
   ProviderListenable<bool> get showTextOnGridView => finampSettingsProvider

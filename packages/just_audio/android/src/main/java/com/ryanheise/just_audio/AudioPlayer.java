@@ -659,21 +659,17 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         String id = (String)map.get("id");
         switch ((String)map.get("type")) {
         case "progressive":
-            return new ProgressiveMediaSource.Factory(buildDataSourceFactory(mapGet(map, "headers")), buildExtractorsFactory(mapGet(map, "options")))
+            return withMobileStream(map, uri -> new ProgressiveMediaSource.Factory(buildDataSourceFactory(mapGet(map, "headers")), buildExtractorsFactory(mapGet(map, "options")))
                     .createMediaSource(new MediaItem.Builder()
-                            .setUri(Uri.parse((String)map.get("uri")))
+                            .setUri(Uri.parse(uri))
                             .setTag(id)
-                            .build());
+                            .build()));
         case "dash":
             // Finamp+ only plays files and progressive/HLS streams; the DASH module isn't bundled. Reported to Dart as
             // a load error instead of crashing.
             throw new IllegalArgumentException("DASH audio sources aren't supported: " + map.get("uri"));
         case "hls":
-            return new HlsMediaSource.Factory(buildDataSourceFactory(mapGet(map, "headers")))
-                    .createMediaSource(new MediaItem.Builder()
-                            .setUri(Uri.parse((String)map.get("uri")))
-                            .setMimeType(MimeTypes.APPLICATION_M3U8)
-                            .build());
+            return withMobileStream(map, uri -> hlsSource(map, uri));
         case "silence":
             return new SilenceMediaSource.Factory()
                     .setDurationUs(getLong(map.get("duration")))
@@ -702,6 +698,22 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         default:
             throw new IllegalArgumentException("Unknown AudioSource type: " + map.get("type"));
         }
+    }
+
+    private MediaSource hlsSource(Map<?, ?> map, String uri) {
+        return new HlsMediaSource.Factory(buildDataSourceFactory(mapGet(map, "headers")))
+                .createMediaSource(new MediaItem.Builder()
+                        .setUri(Uri.parse(uri))
+                        .setMimeType(MimeTypes.APPLICATION_M3U8)
+                        .build());
+    }
+
+    /** The source of [map]'s address, or one that chooses its smaller stream on mobile data when it has one. */
+    private MediaSource withMobileStream(Map<?, ?> map, java.util.function.Function<String, MediaSource> source) {
+        final MobileStream.Address address = MobileStream.Address.of((String)map.get("uri"));
+        final MediaSource original = source.apply(address.uri);
+        if (address.mobile == null) return original;
+        return new MobileStream(context, address, original, () -> hlsSource(map, address.mobile));
     }
 
     private MediaSource[] getAudioSourcesArray(final Object json) {

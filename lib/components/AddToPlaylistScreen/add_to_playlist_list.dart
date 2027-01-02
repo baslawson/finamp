@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:collection/collection.dart';
+import 'package:finamp/components/load_failed.dart';
+import 'package:finamp/services/recent_playlists.dart';
 import 'package:finamp/components/Buttons/cta_medium.dart';
 import 'package:finamp/components/PlayerScreen/queue_source_helper.dart';
 import 'package:finamp/components/album_image.dart';
@@ -25,59 +27,134 @@ import 'new_playlist_dialog.dart';
 final _logger = Logger("AddToPlaylist");
 
 class AddToPlaylistList extends StatefulWidget {
-  const AddToPlaylistList({super.key, required this.itemsToAdd, required this.playlistsFuture});
+  const AddToPlaylistList({super.key, required this.itemsToAdd, required this.playlistsFuture, this.reload});
 
   final List<BaseItemDto> itemsToAdd;
   final Future<List<BaseItemDto>> playlistsFuture;
+
+  /// Asks for them again, after [playlistsFuture] failed.
+  final Future<List<BaseItemDto>> Function()? reload;
 
   @override
   State<AddToPlaylistList> createState() => _AddToPlaylistListState();
 }
 
 class _AddToPlaylistListState extends State<AddToPlaylistList> {
-  @override
-  void initState() {
-    super.initState();
-    playlistsFuture = widget.playlistsFuture.then((value) => value.map((e) => (e, false, null as String?)).toList());
+  /// From this many playlists on, there's a box to find one.
+  static const _findFrom = 8;
+
+  /// The playlists on the server: those last used, and the others.
+  late Future<(List<BaseItemDto>, List<BaseItemDto>)> _playlists = _load(widget.playlistsFuture);
+
+  /// Made here, the last one first: playlist, isLoading, playlistItemId.
+  final List<(BaseItemDto, bool, String?)> _created = [];
+
+  /// What became of the playlists ticked here, as their tiles come and go while searching and scrolling.
+  final Map<BaseItemId, AddedToPlaylist> _changed = {};
+
+  /// Being ticked or unticked now, also when their tiles are gone.
+  final Set<BaseItemId> _busy = {};
+
+  final _find = TextEditingController();
+
+  Future<(List<BaseItemDto>, List<BaseItemDto>)> _load(Future<List<BaseItemDto>> asked) async {
+    // Waited for first: if it fails, that's what's told.
+    final playlists = await asked;
+    return RecentPlaylists.split(playlists, await RecentPlaylists.load());
   }
 
-  // playlist, isLoading, playlistItemId
-  late Future<List<(BaseItemDto, bool, String?)>> playlistsFuture;
+  void _setBusy(BaseItemId playlist, bool busy) {
+    busy ? _busy.add(playlist) : _busy.remove(playlist);
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _find.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     return FutureBuilder(
-      future: playlistsFuture,
+      future: _playlists,
       builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          return SliverList(
-            delegate: SliverChildBuilderDelegate((context, index) {
-              if (index == snapshot.data!.length) {
-                return createNewPlaylistButton(context);
-              }
-              final (playlist, isLoading, playListItemId) = snapshot.data![index];
-              return AddToPlaylistTile(
-                playlist: playlist,
-                itemsToBeAdded: widget.itemsToAdd,
-                playlistItemId: playListItemId,
-                isLoading: isLoading,
-              );
-            }, childCount: snapshot.data!.length + 1),
-          );
-        } else if (snapshot.hasError) {
-          GlobalSnackbar.error(snapshot.error);
-          return const SliverToBoxAdapter(child: Center(heightFactor: 3.0, child: Icon(Icons.error, size: 64)));
-        } else {
-          return SliverList(
-            delegate: SliverChildBuilderDelegate((context, index) {
-              if (index == 1) {
-                return createNewPlaylistButton(context);
-              } else {
-                return const Center(child: CircularProgressIndicator.adaptive());
-              }
-            }, childCount: 2),
-          );
-        }
+        final (recent, others) = snapshot.data ?? (const <BaseItemDto>[], const <BaseItemDto>[]);
+        bool found(BaseItemDto playlist) =>
+            findsWords(_find.text, [playlist.name]) && !_created.any((made) => made.$1.id == playlist.id);
+        Widget tile(BaseItemDto playlist, {bool isLoading = false, String? itemId}) => AddToPlaylistTile(
+          key: ValueKey(playlist.id),
+          playlist: playlist,
+          itemsToBeAdded: widget.itemsToAdd,
+          playlistItemId: itemId,
+          isLoading: isLoading,
+          changed: _changed[playlist.id],
+          onChanged: (change) => _changed[playlist.id] = change,
+          isBusy: _busy.contains(playlist.id),
+          onBusy: (busy) => _setBusy(playlist.id, busy),
+        );
+        Widget heading(String text) => Padding(
+          padding: const EdgeInsets.fromLTRB(16.0, 12.0, 16.0, 4.0),
+          child: Text(text, style: Theme.of(context).textTheme.titleSmall),
+        );
+        final foundRecent = recent.where(found).toList();
+        final foundOthers = others.where(found).toList();
+        final rows = [
+          createNewPlaylistButton(context),
+          if (recent.length + others.length >= _findFrom)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16.0, 12.0, 16.0, 4.0),
+              child: TextField(
+                controller: _find,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: l10n.findPlaylist,
+                  prefixIcon: const Icon(TablerIcons.search),
+                  suffixIcon: _find.text.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: const Icon(TablerIcons.x),
+                          tooltip: l10n.clear,
+                          onPressed: () => setState(_find.clear),
+                        ),
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+          for (final (playlist, isLoading, itemId) in _created) tile(playlist, isLoading: isLoading, itemId: itemId),
+          if (foundRecent.isNotEmpty && foundOthers.isNotEmpty) heading(l10n.recentPlaylists),
+          ...foundRecent.map(tile),
+          if (foundRecent.isNotEmpty && foundOthers.isNotEmpty) heading(l10n.otherPlaylists),
+          ...foundOthers.map(tile),
+          if (snapshot.hasError && snapshot.connectionState == ConnectionState.done)
+            LoadFailed(
+              error: snapshot.error!,
+              onRetry: () {
+                final reload = widget.reload;
+                if (reload == null) return;
+                setState(() {
+                  _playlists = _load(reload());
+                });
+              },
+            )
+          else if (!snapshot.hasData)
+            const Padding(
+              padding: EdgeInsets.only(top: 16.0),
+              child: Center(child: CircularProgressIndicator.adaptive()),
+            )
+          else if (_find.text.trim().isNotEmpty && foundRecent.isEmpty && foundOthers.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(20.0),
+              child: Text(l10n.emptyFilteredListTitle, textAlign: TextAlign.center),
+            ),
+          // Room for what's found above the keyboard.
+          SizedBox(height: MediaQuery.viewInsetsOf(context).bottom),
+        ];
+        return SliverList(
+          delegate: SliverChildBuilderDelegate((context, index) => rows[index], childCount: rows.length),
+        );
       },
     );
   }
@@ -123,24 +200,22 @@ class _AddToPlaylistListState extends State<AddToPlaylistList> {
                 ),
               );
               if (dialogResult != null) {
-                var oldFuture = playlistsFuture;
-                setState(() {
-                  var loadingItem = [
-                    (BaseItemDto(id: BaseItemId("pending"), name: dialogResult.$2), true, null as String?),
-                  ];
-                  playlistsFuture = oldFuture.then((value) => value + loadingItem);
-                });
+                final pending = (
+                  BaseItemDto(id: BaseItemId("pending ${_created.length}"), name: dialogResult.$2),
+                  true,
+                  null as String?,
+                );
+                setState(() => _created.insert(0, pending));
                 final BaseItemId newId;
                 try {
                   newId = await dialogResult.$1;
                 } catch (e) {
                   GlobalSnackbar.actionFailed(e);
                   if (!mounted) return;
-                  setState(() {
-                    playlistsFuture = oldFuture;
-                  });
+                  setState(() => _created.remove(pending));
                   return;
                 }
+                unawaited(RecentPlaylists.note(newId));
                 // It's there now, whatever happens to finding out more about it.
                 var playlist = BaseItemDto(id: newId, name: dialogResult.$2, type: "Playlist");
                 // Empty means that it holds the item, but not under which id.
@@ -164,10 +239,7 @@ class _AddToPlaylistListState extends State<AddToPlaylistList> {
                   _logger.warning("Couldn't load the new playlist", e);
                 }
                 if (!mounted) return;
-                setState(() {
-                  var newItem = [(playlist, false, trackId)];
-                  playlistsFuture = oldFuture.then((value) => value + newItem);
-                });
+                setState(() => _created[_created.indexOf(pending)] = (playlist, false, trackId));
               }
             },
           ),
@@ -177,6 +249,9 @@ class _AddToPlaylistListState extends State<AddToPlaylistList> {
   }
 }
 
+/// What became of a playlist by ticking or unticking it: whether it holds the song, under which id, and how many it has.
+typedef AddedToPlaylist = ({bool included, String? playlistItemId, int? childCount});
+
 class AddToPlaylistTile extends ConsumerStatefulWidget {
   const AddToPlaylistTile({
     super.key,
@@ -184,12 +259,24 @@ class AddToPlaylistTile extends ConsumerStatefulWidget {
     this.playlistItemId,
     required this.itemsToBeAdded,
     this.isLoading = false,
+    this.changed,
+    this.onChanged,
+    this.isBusy = false,
+    this.onBusy,
   });
 
   final BaseItemDto playlist;
   final List<BaseItemDto> itemsToBeAdded;
   final String? playlistItemId;
   final bool isLoading;
+
+  /// What was made of the playlist before this tile was there.
+  final AddedToPlaylist? changed;
+  final void Function(AddedToPlaylist change)? onChanged;
+
+  /// Whether it's being ticked or unticked, here or in a tile that was there before.
+  final bool isBusy;
+  final void Function(bool busy)? onBusy;
 
   @override
   ConsumerState<AddToPlaylistTile> createState() => _AddToPlaylistTileState();
@@ -212,8 +299,116 @@ class _AddToPlaylistTileState extends ConsumerState<AddToPlaylistTile> {
     _updateState();
   }
 
+  /// Ticked or unticked by this tile now.
+  bool _toggling = false;
+
+  Future<bool> _toggle(bool alreadyInPlaylist) async {
+    final onBusy = widget.onBusy;
+    _toggling = true;
+    onBusy?.call(true);
+    try {
+      return await _change(alreadyInPlaylist);
+    } finally {
+      _toggling = false;
+      onBusy?.call(false);
+    }
+  }
+
+  Future<bool> _change(bool alreadyInPlaylist) async {
+    final single = BaseItemDtoType.fromItem(widget.itemsToBeAdded.first) == BaseItemDtoType.track;
+    final willAddMultipleTracks = widget.itemsToBeAdded.length > 1 || !single;
+    final isMultipleTracks = widget.itemsToBeAdded.length > 1 && single;
+    if (alreadyInPlaylist) {
+      // Only single tracks can be removed from playlists
+      if (willAddMultipleTracks) {
+        return true;
+      }
+      // If playlistItemId is null, we need to fetch from the server before we can remove
+      if (playlistItemId == null) {
+        final jellyfinApiHelper = GetIt.instance<JellyfinApiHelper>();
+        var newItems = await jellyfinApiHelper.getItems(parentItem: widget.playlist, fields: "");
+
+        playlistItemId = newItems?.firstWhereOrNull((x) => x.id == widget.itemsToBeAdded.first.id)?.playlistItemId;
+        if (playlistItemId == null) {
+          // We were already not part of the playlist,. so removal is complete
+          _noteChange(included: false, itemId: null, count: newItems?.length ?? 0);
+          return false;
+        }
+      }
+      // part of playlist, remove, also when the menu was closed meanwhile
+      bool removed = await removeFromPlaylistNow(widget.playlist, playlistItemId!);
+      if (removed) {
+        _noteChange(included: false, itemId: null, count: childCount == null ? null : childCount! - 1);
+      }
+      return !removed;
+    } else {
+      // add item collection or multiple tracks to playlist
+      if (willAddMultipleTracks) {
+        bool confirmed = false;
+        String promptText;
+        if (isMultipleTracks) {
+          promptText = AppLocalizations.of(context)!.confirmAddMultipleTracksToPlaylist(widget.itemsToBeAdded.length);
+        } else {
+          String itemType = switch (BaseItemDtoType.fromItem(widget.itemsToBeAdded.first)) {
+            BaseItemDtoType.album => "album",
+            BaseItemDtoType.artist => "artist",
+            BaseItemDtoType.genre => "genre",
+            BaseItemDtoType.playlist => "playlist",
+            _ => "unknown",
+          };
+          promptText = AppLocalizations.of(
+            context,
+          )!.confirmAddCollectionItemToPlaylist(itemType, widget.itemsToBeAdded.first.name ?? "Unknown");
+        }
+        await showDialog<void>(
+          context: context,
+          builder: (context) => ConfirmationPromptDialog(
+            promptText: promptText,
+            confirmButtonText: AppLocalizations.of(context)!.addButtonLabel,
+            onConfirmed: () => confirmed = true,
+          ),
+        );
+        if (!confirmed) return false;
+      }
+      bool added = await addItemsToPlaylist(widget.itemsToBeAdded, widget.playlist);
+      if (added) {
+        final jellyfinApiHelper = GetIt.instance<JellyfinApiHelper>();
+        List<BaseItemDto>? newItems;
+        try {
+          newItems = await jellyfinApiHelper.getItems(parentItem: widget.playlist, fields: "");
+        } catch (e) {
+          // It's been added all the same. Its place in the playlist is looked up when it's taken out again.
+          _logger.warning("Couldn't load the playlist it was added to", e);
+        }
+        _noteChange(
+          included: true,
+          itemId: newItems?.firstWhereOrNull((x) => x.id == widget.itemsToBeAdded.first.id)?.playlistItemId,
+          count: newItems?.length ?? childCount,
+        );
+        return true; // this is called before the state is updated
+      }
+      return added;
+    }
+  }
+
+  /// Also when this tile is gone by now, as while searching: the next one for this playlist has to know.
+  void _noteChange({required bool included, required String? itemId, required int? count}) {
+    void change() {
+      itemIsIncluded = included;
+      playlistItemId = itemId;
+      childCount = count;
+    }
+
+    mounted ? setState(change) : change();
+    widget.onChanged?.call((included: included, playlistItemId: itemId, childCount: count));
+  }
+
   void _updateState() {
-    if (!widget.isLoading) {
+    if (widget.changed case final changed?) {
+      playlistItemId = changed.playlistItemId;
+      childCount = changed.childCount;
+      itemIsIncluded = changed.included;
+    } else if (!widget.isLoading) {
       // Without an id it's looked up when it's needed.
       playlistItemId = widget.playlistItemId == "" ? null : widget.playlistItemId;
       childCount = widget.playlist.childCount;
@@ -233,14 +428,8 @@ class _AddToPlaylistTileState extends ConsumerState<AddToPlaylistTile> {
   @override
   Widget build(BuildContext context) {
     final isOffline = ref.watch(finampSettingsProvider.isOffline);
-    bool willAddMultipleTracks =
-        widget.itemsToBeAdded.length > 1 ||
-        BaseItemDtoType.fromItem(widget.itemsToBeAdded.first) != BaseItemDtoType.track;
-    bool isMultipleTracks =
-        widget.itemsToBeAdded.length > 1 &&
-        BaseItemDtoType.fromItem(widget.itemsToBeAdded.first) == BaseItemDtoType.track;
     return PlaylistActionsPlaylistListTile(
-      forceLoading: widget.isLoading,
+      forceLoading: widget.isLoading || (widget.isBusy && !_toggling),
       title: widget.playlist.name ?? AppLocalizations.of(context)!.unknownName,
       subtitle: AppLocalizations.of(context)!.trackCount(childCount ?? 0),
       leading: AlbumImage(item: widget.playlist),
@@ -250,92 +439,8 @@ class _AddToPlaylistTileState extends ConsumerState<AddToPlaylistTile> {
           ? TablerIcons.circle_dashed_plus
           : TablerIcons.circle_plus,
       initialState: itemIsIncluded ?? false,
-      onToggle: (bool alreadyInPlaylist) async {
-        if (alreadyInPlaylist) {
-          // Only single tracks can be removed from playlists
-          if (willAddMultipleTracks) {
-            return true;
-          }
-          // If playlistItemId is null, we need to fetch from the server before we can remove
-          if (playlistItemId == null) {
-            final jellyfinApiHelper = GetIt.instance<JellyfinApiHelper>();
-            var newItems = await jellyfinApiHelper.getItems(parentItem: widget.playlist, fields: "");
-
-            playlistItemId = newItems?.firstWhereOrNull((x) => x.id == widget.itemsToBeAdded.first.id)?.playlistItemId;
-            if (playlistItemId == null) {
-              // We were already not part of the playlist,. so removal is complete
-              if (!mounted) return false;
-              setState(() {
-                childCount = newItems?.length ?? 0;
-                itemIsIncluded = false;
-              });
-              return false;
-            }
-          }
-          // part of playlist, remove, also when the menu was closed meanwhile
-          bool removed = await removeFromPlaylistNow(widget.playlist, playlistItemId!);
-          if (removed && mounted) {
-            setState(() {
-              childCount = childCount == null ? null : childCount! - 1;
-              itemIsIncluded = false;
-            });
-          }
-          return !removed;
-        } else {
-          // add item collection or multiple tracks to playlist
-          if (willAddMultipleTracks) {
-            bool confirmed = false;
-            String promptText;
-            if (isMultipleTracks) {
-              promptText = AppLocalizations.of(
-                context,
-              )!.confirmAddMultipleTracksToPlaylist(widget.itemsToBeAdded.length);
-            } else {
-              String itemType = switch (BaseItemDtoType.fromItem(widget.itemsToBeAdded.first)) {
-                BaseItemDtoType.album => "album",
-                BaseItemDtoType.artist => "artist",
-                BaseItemDtoType.genre => "genre",
-                BaseItemDtoType.playlist => "playlist",
-                _ => "unknown",
-              };
-              promptText = AppLocalizations.of(
-                context,
-              )!.confirmAddCollectionItemToPlaylist(itemType, widget.itemsToBeAdded.first.name ?? "Unknown");
-            }
-            await showDialog<void>(
-              context: context,
-              builder: (context) => ConfirmationPromptDialog(
-                promptText: promptText,
-                confirmButtonText: AppLocalizations.of(context)!.addButtonLabel,
-                onConfirmed: () => confirmed = true,
-              ),
-            );
-            if (!confirmed) return false;
-          }
-          bool added = await addItemsToPlaylist(widget.itemsToBeAdded, widget.playlist);
-          if (added && mounted) {
-            final jellyfinApiHelper = GetIt.instance<JellyfinApiHelper>();
-            List<BaseItemDto>? newItems;
-            try {
-              newItems = await jellyfinApiHelper.getItems(parentItem: widget.playlist, fields: "");
-            } catch (e) {
-              // It's been added all the same. Its place in the playlist is looked up when it's taken out again.
-              _logger.warning("Couldn't load the playlist it was added to", e);
-            }
-            if (!mounted) return true;
-            setState(() {
-              childCount = newItems?.length ?? childCount;
-              playlistItemId = newItems
-                  ?.firstWhereOrNull((x) => x.id == widget.itemsToBeAdded.first.id)
-                  ?.playlistItemId;
-              itemIsIncluded = true;
-            });
-            return true; // this is called before the state is updated
-          }
-          return added;
-        }
-      },
-      enabled: !isOffline,
+      onToggle: _toggle,
+      enabled: !isOffline && !widget.isLoading && (!widget.isBusy || _toggling),
     );
   }
 }

@@ -15,7 +15,7 @@ class OnThisDayScreen extends StatefulWidget {
 }
 
 class _OnThisDayScreenState extends State<OnThisDayScreen> {
-  ({List<OnThisDayYear> years, bool widened})? _result;
+  ({List<OnThisDayYear> years, bool widened, bool complete})? _result;
   bool _starting = false;
 
   @override
@@ -46,6 +46,7 @@ class _OnThisDayScreenState extends State<OnThisDayScreen> {
     final result = _result;
     final now = DateTime.now();
     final textTheme = Theme.of(context).textTheme;
+    final failed = result != null && result.years.isEmpty && !result.complete;
     return Scaffold(
       appBar: AppBar(
         title: Text(context.l10n.onThisDay),
@@ -64,14 +65,17 @@ class _OnThisDayScreenState extends State<OnThisDayScreen> {
               padding: const EdgeInsets.all(16),
               children: [
                 Text(
-                  result.widened ? context.l10n.onThisDayWeekIntro : context.l10n.onThisDayIntro,
+                  result.widened && !failed ? context.l10n.onThisDayWeekIntro : context.l10n.onThisDayIntro,
                   style: textTheme.bodyMedium,
                 ),
                 if (_starting) const Padding(padding: EdgeInsets.only(top: 12), child: LinearProgressIndicator()),
                 if (result.years.isEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 32),
-                    child: Text(context.l10n.onThisDayEmpty, textAlign: TextAlign.center),
+                    child: Text(
+                      failed ? context.l10n.onThisDayFailed : context.l10n.onThisDayEmpty,
+                      textAlign: TextAlign.center,
+                    ),
                   ),
                 for (final year in result.years)
                   Card(

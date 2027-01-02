@@ -188,7 +188,7 @@ void main() {
     );
     await tester.pump();
     final onTap = tester.widget<TrackListItem>(find.byType(TrackListItem)).onTap;
-    return () => (onTap as Future<void> Function(bool))(true);
+    return () async => await ((onTap as dynamic)(true) as Future<void>);
   }
 
   for (final on in [true, false]) {
@@ -203,7 +203,8 @@ void main() {
   testWidgets("Radio stays on when the song can't be started", (tester) async {
     final tap = await show(tester, radioOn: true);
     queue.error = StateError('no');
-    await tester.runAsync(() => expectLater(tap(), throwsStateError));
+    // It says so, instead of failing unseen.
+    await tester.runAsync(tap);
     expect(radio(), isTrue);
   });
 

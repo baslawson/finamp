@@ -34,7 +34,9 @@ class AudioServiceHelper {
       itemCount: itemCount,
     ))?.$1;
 
-    if (items != null) {
+    if (items?.isEmpty ?? true) {
+      GlobalSnackbar.message((context) => context.l10n.nothingToPlay);
+    } else if (items != null) {
       QueueItemSource source = (genreFilter != null)
           ? QueueItemSource(
               type: QueueItemSourceType.genre,
@@ -215,7 +217,7 @@ class AudioServiceHelper {
           order: FinampPlaybackOrder
               .linear, // instant mixes should have their order determined by the server, especially to make sure the first item is the one that the mix is based off of
         );
-        _jellyfinApiHelper.clearAlbumMixBuilderList();
+        _jellyfinApiHelper.clearGenreMixBuilderList();
       }
     } catch (e) {
       audioServiceHelperLogger.severe(e);

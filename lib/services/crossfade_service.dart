@@ -12,6 +12,7 @@ import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/night_mode_service.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/radio_tuning.dart';
+import 'package:finamp/services/sync_play_service.dart';
 import 'package:finamp/services/playback_buffer_policy.dart';
 import 'package:finamp/services/playback_preparation_coordinator.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
@@ -217,7 +218,7 @@ class CrossfadeService {
     }
     final window = _window(duration, outgoing: current.baseItemId.raw, incoming: next.baseItemId.raw);
     await player.seek(window.start - const Duration(seconds: 4), userInitiated: false);
-    if (!player.playbackState.value.playing) await player.play();
+    if (!player.playbackState.value.playing) await SyncPlayService.locally(() => player.play());
     return true;
   }
 

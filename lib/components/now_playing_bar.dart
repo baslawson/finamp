@@ -200,7 +200,7 @@ class NowPlayingBar extends ConsumerWidget {
             confirmDismiss: (direction) async {
               if (direction == DismissDirection.down) {
                 FeedbackHelper.feedback(FeedbackType.success);
-                await queueService.stopAndClearQueue();
+                await GlobalSnackbar.trying(queueService.clearQueueUndoably);
               } else {
                 await openPlayerScreen();
               }

@@ -490,7 +490,7 @@ class _PreviousTracksListState extends State<PreviousTracksList> with TickerProv
                     scrollToKey(key: widget.previousTracksHeaderKey, duration: const Duration(milliseconds: 500));
                   },
                   onRemoveFromList: () {
-                    unawaited(_queueService.removeAtOffset(indexOffset));
+                    unawaited(GlobalSnackbar.trying(() => _queueService.removeUndoably(indexOffset)));
                   },
                 );
               },
@@ -572,7 +572,7 @@ class _NextUpTracksListState extends State<NextUpTracksList> {
                     queueItem: item,
                     allowReorder: true,
                     onRemoveFromList: () {
-                      unawaited(_queueService.removeAtOffset(indexOffset));
+                      unawaited(GlobalSnackbar.trying(() => _queueService.removeUndoably(indexOffset)));
                     },
                     onTap: (bool playable) async {
                       FeedbackHelper.feedback(FeedbackType.selection);
@@ -662,7 +662,7 @@ class _QueueTracksListState extends ConsumerState<QueueTracksList> {
                   queueItem: item,
                   allowReorder: true,
                   onRemoveFromList: () {
-                    unawaited(_queueService.removeAtOffset(indexOffset));
+                    unawaited(GlobalSnackbar.trying(() => _queueService.removeUndoably(indexOffset)));
                   },
                   onTap: (bool playable) async {
                     FeedbackHelper.feedback(FeedbackType.selection);

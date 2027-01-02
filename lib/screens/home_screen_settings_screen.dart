@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:finamp/components/global_snackbar.dart';
+import 'package:finamp/services/for_you_service.dart';
 import 'package:finamp/components/Buttons/cta_medium.dart';
 import 'package:finamp/components/Buttons/simple_button.dart';
 import 'package:finamp/components/HomeScreen/home_screen_content.dart';
@@ -50,6 +54,7 @@ class _HomeScreenSettingsScreenState extends State<HomeScreenSettingsScreen> {
                   child: Column(
                     children: [
                       QuickActionsSelector(useInlineLayout: constraints.maxWidth > minWidthForInlineLayout),
+                      const _ForYouSwitch(),
                       HomeScreenSectionsSelector(useInlineLayout: constraints.maxWidth > minWidthForInlineLayout),
                     ],
                   ),
@@ -61,6 +66,36 @@ class _HomeScreenSettingsScreenState extends State<HomeScreenSettingsScreen> {
       ),
     );
   }
+}
+
+class _ForYouSwitch extends StatefulWidget {
+  const _ForYouSwitch();
+
+  @override
+  State<_ForYouSwitch> createState() => _ForYouSwitchState();
+}
+
+class _ForYouSwitchState extends State<_ForYouSwitch> {
+  @override
+  void initState() {
+    super.initState();
+    unawaited(ForYouService.loadShown());
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 28.0),
+    child: ValueListenableBuilder(
+      valueListenable: ForYouService.shown,
+      builder: (context, shown, _) => SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(context.l10n.forYou),
+        subtitle: Text(context.l10n.forYouHelp),
+        value: shown ?? true,
+        onChanged: shown == null ? null : (show) => GlobalSnackbar.trying(() => ForYouService.show(show)),
+      ),
+    ),
+  );
 }
 
 class QuickActionsSelector extends ConsumerWidget {

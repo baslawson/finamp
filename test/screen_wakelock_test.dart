@@ -31,6 +31,21 @@ void main() {
     expect(records.where((r) => r.loggerName == 'ScreenWakelock'), isEmpty);
   });
 
+  test("a page that closes leaves the screen on for the listener's setting", () async {
+    final asked = <bool>[];
+    Future<void> toggle({required bool enable}) async => asked.add(enable);
+    final page = Object();
+    await keepScreenOn(true, toggle: toggle);
+    await keepScreenOn(true, by: page, toggle: toggle);
+    await keepScreenOn(false, by: page, toggle: toggle);
+    expect(asked, [true, true, true]);
+    await keepScreenOn(true, by: page, toggle: toggle);
+    await keepScreenOn(false, toggle: toggle);
+    expect(asked.last, isTrue);
+    await keepScreenOn(false, by: page, toggle: toggle);
+    expect(asked.last, isFalse);
+  });
+
   test("Android refusing once the app's screen is gone is no error", () async {
     Future<void> toggle({required bool enable}) async =>
         throw PlatformException(code: 's', message: 'e2.s: wakelock requires a foreground activity');

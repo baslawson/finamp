@@ -28,7 +28,11 @@ Future<void> showPlaylistActionsMenu({
 
   FeedbackHelper.feedback(FeedbackType.selection);
 
-  var playlistsFuture = jellyfinApiHelper.getItems(includeItemTypes: "Playlist", sortBy: "SortName");
+  Future<List<BaseItemDto>?> loadPlaylists() =>
+      jellyfinApiHelper.getItems(includeItemTypes: "Playlist", sortBy: "SortName");
+  List<BaseItemDto> others(List<BaseItemDto>? playlists) =>
+      playlists?.where((playlist) => playlist.id != parentPlaylist?.id).toList() ?? [];
+  var playlistsFuture = loadPlaylists();
 
   await showThemedBottomSheet<void>(
     context: context,
@@ -102,9 +106,8 @@ Future<void> showPlaylistActionsMenu({
             height: PlaylistActionsMenuHeader.defaultHeight,
             child: AddToPlaylistList(
               itemsToAdd: items,
-              playlistsFuture: playlistsFuture.then(
-                (value) => (value?.where((element) => element.id != parentPlaylist?.id).toList() ?? []),
-              ),
+              playlistsFuture: playlistsFuture.then(others),
+              reload: () => loadPlaylists().then(others),
             ),
           ),
         ),

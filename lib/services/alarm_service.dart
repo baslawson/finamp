@@ -17,6 +17,7 @@ import 'package:finamp/services/mood_notes.dart';
 import 'package:finamp/services/music_player_background_task.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/self_repair.dart';
+import 'package:finamp/services/sync_play_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
@@ -439,7 +440,7 @@ class AlarmService {
     if (!ringing.over || !identical(_ringing, ringing)) return;
     final source = GetIt.instance<QueueService>().getQueue().source;
     if (source.id == _sourceId || source.id == MoodNotes.aiDjSourceId) {
-      await GetIt.instance<MusicPlayerBackgroundTask>().pause();
+      await SyncPlayService.locally(() => GetIt.instance<MusicPlayerBackgroundTask>().pause());
     }
   }
 
@@ -461,7 +462,11 @@ class AlarmService {
     ringing.attempt++;
     final player = GetIt.instance<MusicPlayerBackgroundTask>();
     // Playing lasts until it stops, so that isn't waited for.
-    unawaited(player.play().catchError((Object e) => _logger.warning("Couldn't resume the last queue", e)));
+    unawaited(
+      SyncPlayService.locally(
+        () => player.play(),
+      ).catchError((Object e) => _logger.warning("Couldn't resume the last queue", e)),
+    );
   }
 
   /// The phone's own alarm sound, until there's music or the alarm is dealt with.
@@ -589,7 +594,7 @@ class AlarmService {
   static Future<void> stop() async {
     final ringing = _ringing;
     ringing?.over = true;
-    await GetIt.instance<MusicPlayerBackgroundTask>().pause();
+    await SyncPlayService.locally(() => GetIt.instance<MusicPlayerBackgroundTask>().pause());
     await _finish(ringing);
   }
 
@@ -599,7 +604,7 @@ class AlarmService {
     ringing?.over = true;
     // First: whatever goes wrong with the rest, it has to ring again.
     final time = await _channel.invokeMethod<int>("snooze", ringing?.id ?? 1);
-    await GetIt.instance<MusicPlayerBackgroundTask>().pause();
+    await SyncPlayService.locally(() => GetIt.instance<MusicPlayerBackgroundTask>().pause());
     await _finish(ringing);
     _changes.add(null);
     return DateTime.fromMillisecondsSinceEpoch(time!);
@@ -613,7 +618,7 @@ class AlarmService {
     if (ringing.over || ringing.awake) return;
     ringing.over = true;
     _dealtWith.add(null);
-    await GetIt.instance<MusicPlayerBackgroundTask>().pause();
+    await SyncPlayService.locally(() => GetIt.instance<MusicPlayerBackgroundTask>().pause());
     await _finish(ringing);
   }
 

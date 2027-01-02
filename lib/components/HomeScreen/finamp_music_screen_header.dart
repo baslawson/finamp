@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/components/MusicScreen/item_wrapper.dart';
 import 'package:finamp/components/fun_heading.dart';
 import 'package:finamp/components/voice_control_button.dart';
@@ -29,7 +30,6 @@ import 'package:flutter_tabler_icons/flutter_tabler_icons.dart';
 import 'package:get_it/get_it.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
-import '../../extensions/localizations.dart';
 import '../../menus/home_section_menu.dart';
 import '../../screens/album_screen.dart';
 import '../../screens/artist_screen.dart';
@@ -171,30 +171,36 @@ class FinampMusicScreenHeader extends ConsumerWidget implements PreferredSizeWid
                                 }
                               }
                             : null,
-                        child: Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            FinampIcon(
-                              35,
-                              35,
-                              overrideColor: ref.watch(finampSettingsProvider.isOffline)
-                                  ? TextTheme.of(context).bodyMedium?.color?.withValues(alpha: 0.6)
-                                  : null,
-                            ),
-                            Positioned(bottom: -4, right: -2, child: Icon(statusIcon, size: 16)),
-                            if (ref.watch(isDownloadingOrSyncingPollingProvider))
-                              Positioned(
-                                bottom: statusIcon != null ? -6 : 1,
-                                right: statusIcon != null ? -4 : 3,
-                                child: SizedBox.square(
-                                  dimension: statusIcon != null ? 20.0 : 10.0,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 1,
-                                    valueColor: AlwaysStoppedAnimation<Color>(Theme.of(context).colorScheme.onSurface),
+                        child: Semantics(
+                          button: true,
+                          label: context.l10n.openSideMenu,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              FinampIcon(
+                                35,
+                                35,
+                                overrideColor: ref.watch(finampSettingsProvider.isOffline)
+                                    ? TextTheme.of(context).bodyMedium?.color?.withValues(alpha: 0.6)
+                                    : null,
+                              ),
+                              Positioned(bottom: -4, right: -2, child: Icon(statusIcon, size: 16)),
+                              if (ref.watch(isDownloadingOrSyncingPollingProvider))
+                                Positioned(
+                                  bottom: statusIcon != null ? -6 : 1,
+                                  right: statusIcon != null ? -4 : 3,
+                                  child: SizedBox.square(
+                                    dimension: statusIcon != null ? 20.0 : 10.0,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 1,
+                                      valueColor: AlwaysStoppedAnimation<Color>(
+                                        Theme.of(context).colorScheme.onSurface,
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),

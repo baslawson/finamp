@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:finamp/components/load_failed.dart';
 import 'package:finamp/components/AlbumScreen/download_button.dart';
 import 'package:finamp/components/ArtistScreen/artist_screen_content_flexible_space_bar.dart';
 import 'package:finamp/components/MusicScreen/item_wrapper.dart';
@@ -170,35 +171,31 @@ class _ArtistScreenContentState extends ConsumerState<ArtistScreenContent> {
     /// when there are no items to show for the currently selected type. In this case, the provider
     /// will use the next available filter, fetch its items and return those in addition to a set
     /// containing the disabled filters that had no items.
+    final topTracksResult = ref.watch(
+      getArtistTracksSectionProvider(
+        artist: widget.parent,
+        libraryFilter: widget.library,
+        genreFilter: sortConfig.genreFilter?.id,
+      ),
+    );
+    final albumArtistAlbumsResult = ref.watch(
+      getArtistAlbumsProvider(
+        artist: widget.parent,
+        libraryFilter: widget.library?.id,
+        genreFilter: sortConfig.genreFilter?.id,
+      ),
+    );
+    final performingArtistAlbumsResult = ref.watch(
+      getPerformingArtistAlbumsProvider(
+        artist: widget.parent,
+        libraryFilter: widget.library?.id,
+        genreFilter: sortConfig.genreFilter?.id,
+      ),
+    );
     final (topTracksAsync, artistCuratedItemSelectionType, newDisabledTrackFilters) =
-        ref
-            .watch(
-              getArtistTracksSectionProvider(
-                artist: widget.parent,
-                libraryFilter: widget.library,
-                genreFilter: sortConfig.genreFilter?.id,
-              ),
-            )
-            .valueOrNull ??
-        (null, null, null);
-    final albumArtistAlbumsAsync = ref
-        .watch(
-          getArtistAlbumsProvider(
-            artist: widget.parent,
-            libraryFilter: widget.library?.id,
-            genreFilter: sortConfig.genreFilter?.id,
-          ),
-        )
-        .valueOrNull;
-    final performingArtistAlbumsAsync = ref
-        .watch(
-          getPerformingArtistAlbumsProvider(
-            artist: widget.parent,
-            libraryFilter: widget.library?.id,
-            genreFilter: sortConfig.genreFilter?.id,
-          ),
-        )
-        .valueOrNull;
+        topTracksResult.valueOrNull ?? (null, null, null);
+    final albumArtistAlbumsAsync = albumArtistAlbumsResult.valueOrNull;
+    final performingArtistAlbumsAsync = performingArtistAlbumsResult.valueOrNull;
     final allPerformingArtistTracksAsync = ref
         .watch(
           getPerformingArtistTracksProvider(
@@ -220,6 +217,7 @@ class _ArtistScreenContentState extends ConsumerState<ArtistScreenContent> {
     );
 
     final isLoading = topTracksAsync == null || albumArtistAlbumsAsync == null || performingArtistAlbumsAsync == null;
+    final failure = loadFailure([topTracksResult, albumArtistAlbumsResult, performingArtistAlbumsResult]);
 
     /// We add the new disabled filters to our local set, so that we don't accidentally re-enable
     /// previously disabled filters. Only a full refresh of the screen should do that.
@@ -405,7 +403,9 @@ class _ArtistScreenContentState extends ConsumerState<ArtistScreenContent> {
             SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-                child: Center(child: CircularProgressIndicator.adaptive()),
+                child: failure == null
+                    ? Center(child: CircularProgressIndicator.adaptive())
+                    : LoadFailed(error: failure, onRetry: _refresh),
               ),
             ),
         ],

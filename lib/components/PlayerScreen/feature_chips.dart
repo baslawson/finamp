@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:collection/collection.dart';
 import 'package:file_sizes/file_sizes.dart';
+import 'package:finamp/services/streaming_quality.dart';
 import 'package:finamp/l10n/app_localizations.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/models/jellyfin_models.dart';
@@ -44,25 +45,28 @@ class FeatureState {
 
   bool get isDownloaded => metadata?.isDownloaded ?? false;
   bool get isTranscodingAndStreaming =>
-      !isDownloaded && (currentTrack?.item.extras?["shouldTranscode"] as bool? ?? false);
+      !isDownloaded && currentTrack != null && StreamingQuality.transcoded(currentTrack!);
+
+  /// What's streamed for mobile data, if that's what plays.
+  StreamingQuality? get _smaller => StreamingQuality.isSmaller(currentTrack) ? StreamingQuality.mobile : null;
+  FinampTranscodingStreamingFormat get _streamingFormat =>
+      _smaller?.format ?? ref.watch(finampSettingsProvider.transcodingStreamingFormat);
+  int get _streamingBitrate => _smaller?.bitrate ?? ref.watch(finampSettingsProvider.transcodeBitrate);
   String get container => isTranscodingAndStreaming
-      ? ref.watch(finampSettingsProvider.transcodingStreamingFormat).container
+      ? _streamingFormat.container
       : metadata?.mediaSourceInfo.container ?? AppLocalizations.of(context)!.unknown;
-  String get codec => isTranscodingAndStreaming
-      ? ref.watch(finampSettingsProvider.transcodingStreamingFormat).codec
-      : audioStream?.codec ?? AppLocalizations.of(context)!.unknown;
+  String get codec =>
+      isTranscodingAndStreaming ? _streamingFormat.codec : audioStream?.codec ?? AppLocalizations.of(context)!.unknown;
   int? get size => isTranscodingAndStreaming ? null : metadata?.mediaSourceInfo.size;
   MediaStream? get audioStream => isTranscodingAndStreaming
       ? MediaStream(
           index: 0,
           type: "Audio",
-          codec: ref.watch(finampSettingsProvider.transcodingStreamingFormat).codec,
-          bitRate: ref.watch(finampSettingsProvider.transcodeBitrate),
-          sampleRate: ref.watch(finampSettingsProvider.transcodingStreamingFormat).sampleRate,
+          codec: _streamingFormat.codec,
+          bitRate: _streamingBitrate,
+          sampleRate: _streamingFormat.sampleRate,
           channels: null,
-          bitDepth: ref.watch(finampSettingsProvider.transcodingStreamingFormat).lossless
-              ? metadata?.mediaSourceInfo.mediaStreams.firstOrNull?.bitDepth
-              : null,
+          bitDepth: _streamingFormat.lossless ? metadata?.mediaSourceInfo.mediaStreams.firstOrNull?.bitDepth : null,
           isInterlaced: false,
           isDefault: true,
           isForced: false,
@@ -77,10 +81,7 @@ class FeatureState {
   // should have a valid mediaStream, so use that audio-only bitrate instead of the
   // whole-file bitrate.
   int? get bitrate => isTranscodingAndStreaming
-      ? (ref.watch(finampSettingsProvider.transcodingStreamingFormat) ==
-                FinampTranscodingStreamingFormat.flacFragmentedMp4
-            ? null
-            : ref.watch(finampSettingsProvider.transcodeBitrate))
+      ? (_streamingFormat == FinampTranscodingStreamingFormat.flacFragmentedMp4 ? null : _streamingBitrate)
       : audioStream?.bitRate ?? metadata?.mediaSourceInfo.bitrate;
   int? get sampleRate => audioStream?.sampleRate;
   int? get bitDepth => audioStream?.bitDepth;
@@ -221,29 +222,41 @@ class FeatureChips extends ConsumerWidget {
         if (!snapshot.hasData) {
           return const SizedBox.shrink();
         }
-        final featureState = FeatureState(context: context, currentTrack: snapshot.data, ref: ref, metadata: metadata);
+        return ListenableBuilder(
+          // The player may choose another stream for the same song, e.g. off Wi-Fi.
+          listenable: StreamingQuality.chosen,
+          builder: (context, _) {
+            final featureState = FeatureState(
+              context: context,
+              currentTrack: snapshot.data,
+              ref: ref,
+              metadata: metadata,
+            );
 
-        // log feature state for debugging
-        //TODO if feature chips are disabled, this won't be logged, but is super useful for debugging. Ideally, move the whole metadata stuff into the metadata provider and log it there, and then use the generated values to create the feature chips if needed
-        featureLogger.finer("Current track features: ${featureState.properties}");
+            // log feature state for debugging
+            //TODO if feature chips are disabled, this won't be logged, but is super useful for debugging. Ideally, move the whole metadata stuff into the metadata provider and log it there, and then use the generated values to create the feature chips if needed
+            featureLogger.finer("Current track features: ${featureState.properties}");
 
-        return Padding(
-          padding: const EdgeInsets.only(left: 32.0, right: 32.0),
-          child: ScrollConfiguration(
-            // Allow drag scrolling on desktop
-            behavior: ScrollConfiguration.of(context).copyWith(dragDevices: PointerDeviceKind.values.toSet()),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Builder(
-                builder: (context) {
-                  return Features(
-                    backgroundColor: IconTheme.of(context).color?.withValues(alpha: 0.1) ?? _defaultBackgroundColour,
-                    features: featureState,
-                  );
-                },
+            return Padding(
+              padding: const EdgeInsets.only(left: 32.0, right: 32.0),
+              child: ScrollConfiguration(
+                // Allow drag scrolling on desktop
+                behavior: ScrollConfiguration.of(context).copyWith(dragDevices: PointerDeviceKind.values.toSet()),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Builder(
+                    builder: (context) {
+                      return Features(
+                        backgroundColor:
+                            IconTheme.of(context).color?.withValues(alpha: 0.1) ?? _defaultBackgroundColour,
+                        features: featureState,
+                      );
+                    },
+                  ),
+                ),
               ),
-            ),
-          ),
+            );
+          },
         );
       },
     );

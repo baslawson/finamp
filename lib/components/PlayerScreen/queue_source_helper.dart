@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:finamp/services/recent_playlists.dart';
 import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/components/confirmation_prompt_dialog.dart';
 import 'package:finamp/components/global_snackbar.dart';
@@ -230,6 +231,7 @@ Future<bool> addItemsToPlaylist(List<BaseItemDto> items, BaseItemDto parent) asy
     }).toList(),
   );
   GetIt.instance<ProviderContainer>().invalidate(getAlbumOrPlaylistTracksProvider);
+  unawaited(RecentPlaylists.note(parent.id));
 
   // re-sync playlist to download added item if needed
   final downloadsService = GetIt.instance<DownloadsService>();

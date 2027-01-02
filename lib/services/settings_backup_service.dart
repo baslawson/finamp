@@ -160,6 +160,7 @@ class SettingsBackupService {
   @visibleForTesting
   static const leftOutFiles = {
     "autoeq_index.md": "downloaded again when needed",
+    "for_you.json": "made again when needed",
     "karaoke": "songs",
     "liner_notes": "a cache",
     "listening_log_current.json": "the song playing on this phone, which is logged here",

@@ -104,6 +104,17 @@ void main() {
     expect(calls.last, 'play');
   });
 
+  test('stay off when stopped while the sound is still being made', () async {
+    File('${folder.path}/sleep_sounds/${SleepSound.rain.name}.wav').deleteSync();
+    calls.clear();
+    final starting = SleepSoundsService.start();
+    await SleepSoundsService.stop();
+    await starting;
+    await wait(50);
+    expect(SleepSoundsService.isOn, isFalse);
+    expect(calls, isNot(contains('play')));
+  });
+
   test('wait during a call', () async {
     await start();
     session.interruptions.add(AudioInterruptionEvent(true, AudioInterruptionType.pause));

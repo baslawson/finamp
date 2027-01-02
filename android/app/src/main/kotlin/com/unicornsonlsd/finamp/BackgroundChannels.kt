@@ -58,10 +58,15 @@ class BackgroundChannels private constructor(private val context: Context) {
         const val CROSSFADE_CHANNEL = "com.unicornsonlsd.finamp/crossfade"
         const val STEPS_CHANNEL = "com.unicornsonlsd.finamp/steps"
         const val UPDATES_CHANNEL = "com.unicornsonlsd.finamp/updates"
+        const val BACKGROUND_WORK_CHANNEL = "com.unicornsonlsd.finamp/background_work"
+        const val MOBILE_STREAM_CHANNEL = "com.unicornsonlsd.finamp/mobile_stream"
         const val DIAGNOSTICS_CHANNEL = "com.unicornsonlsd.finamp/diagnostics"
 
-        fun register(context: Context, messenger: BinaryMessenger) =
+        fun register(context: Context, messenger: BinaryMessenger) {
+            // The app starts afresh, and knows nothing of what was ended before.
+            BackgroundWorkService.stop()
             BackgroundChannels(context.applicationContext).register(messenger)
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -222,6 +227,10 @@ class BackgroundChannels private constructor(private val context: Context) {
         }
         MethodChannel(messenger, HOME_WIDGET_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
+                "shortcuts" -> {
+                    AppShortcuts.set(context, call.argument<List<Map<String, String>>>("shortcuts") ?: listOf())
+                    result.success(null)
+                }
                 "updateStats" -> {
                     StatsWidgetProvider.update(
                         context,
@@ -263,6 +272,21 @@ class BackgroundChannels private constructor(private val context: Context) {
                 }
             }
         )
+        EventChannel(messenger, MOBILE_STREAM_CHANNEL).setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                    // Which stream the player chose for a song, as it started to load it.
+                    com.ryanheise.just_audio.MobileStreamBridge.listener =
+                        com.ryanheise.just_audio.MobileStreamBridge.Listener { id, mobile ->
+                            events.success(mapOf("id" to id, "mobile" to mobile))
+                        }
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    com.ryanheise.just_audio.MobileStreamBridge.listener = null
+                }
+            }
+        )
         MethodChannel(messenger, DIAGNOSTICS_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "exitReasons" -> {
@@ -273,6 +297,22 @@ class BackgroundChannels private constructor(private val context: Context) {
                             result.error("exitReasons", e.message, null)
                         }
                     }
+                }
+                else -> result.notImplemented()
+            }
+        }
+        MethodChannel(messenger, BACKGROUND_WORK_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "show" -> result.success(
+                    BackgroundWorkService.start(
+                        context,
+                        call.argument<String>("title") ?: "",
+                        call.argument<Int>("progress") ?: -1,
+                    )
+                )
+                "stop" -> {
+                    BackgroundWorkService.stop()
+                    result.success(null)
                 }
                 else -> result.notImplemented()
             }
@@ -303,6 +343,10 @@ class BackgroundChannels private constructor(private val context: Context) {
                         }
                     }
                 }
+                "ready" -> {
+                    FinampNotifications.updateReady(context, call.argument<String>("tag") ?: "")
+                    result.success(null)
+                }
                 "lastResult" -> result.success(AppUpdater.lastResult)
                 "configure" -> {
                     AppUpdater.configure(
@@ -330,7 +374,7 @@ class BackgroundChannels private constructor(private val context: Context) {
                     FinampNotifications.clearLyric(context)
                     result.success(null)
                 }
-                "concert" -> {
+                "concert" -> result.success(
                     FinampNotifications.concert(
                         context,
                         call.argument<Int>("id") ?: 0,
@@ -338,8 +382,7 @@ class BackgroundChannels private constructor(private val context: Context) {
                         call.argument<String>("text") ?: "",
                         call.argument<String>("url"),
                     )
-                    result.success(null)
-                }
+                )
                 else -> result.notImplemented()
             }
         }

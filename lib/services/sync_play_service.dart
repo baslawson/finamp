@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:collection/collection.dart';
 
 import 'package:finamp/components/global_snackbar.dart';
+import 'package:finamp/extensions/localizations.dart';
 import 'package:finamp/models/finamp_models.dart';
 import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
@@ -180,6 +181,77 @@ class SyncPlayService {
 
   static Future<void> previous() => _groupRequest("/SyncPlay/PreviousItem", {"PlaylistItemId": _currentPlaylistItemId});
 
+  static final _localKey = Object();
+
+  /// Runs [action] for this device alone: what the group asks for, and what the app does by itself. Any other play,
+  /// pause, seek or previous is the listener's own, and goes to the group.
+  static T locally<T>(T Function() action) => runZoned(action, zoneValues: {_localKey: true});
+
+  /// Whether the listener's own play, pause, seek and previous go to the group now: while its queue plays here.
+  static bool get steersGroup =>
+      group.value != null &&
+      Zone.current[_localKey] != true &&
+      !_followingGroup &&
+      !FinampSettingsHelper.finampSettings.isOffline &&
+      GetIt.instance.isRegistered<QueueService>() &&
+      GetIt.instance<QueueService>().getQueue().source.id == _queueId;
+
+  /// How long the listener waits for the group before it happens on this device alone.
+  @visibleForTesting
+  static Duration groupWait = const Duration(seconds: 5);
+
+  /// Goes up with each request of the listener's and each command of the group's: one that fails late is no longer to
+  /// be made up for here then.
+  static int _asked = 0;
+  static Future<void> _asking = Future.value();
+
+  /// The group's commands and changes, which come over a connection of their own.
+  static final _answers = StreamController<void>.broadcast(sync: true);
+  static void _answered() {
+    _asked++;
+    _answers.add(null);
+  }
+
+  /// Asks the group for what the listener does here. When that fails it says so, and does [alone] on this device; also
+  /// when the group is told but nothing comes of it, as without the connection its commands come over.
+  static Future<void> _ask(Future<dynamic> Function() request, [Future<void> Function()? alone]) async {
+    final asked = ++_asked;
+    final id = group.value?.id, queueId = _queueId;
+    // The listener may have started something else here since.
+    bool still() => asked == _asked && GetIt.instance<QueueService>().getQueue().source.id == queueId;
+    // One at a time: a pause and a play sent together could arrive the other way round.
+    var left = false;
+    final told = _asking.then((_) async {
+      left = group.value?.id != id;
+      if (left) return false;
+      try {
+        await request().timeout(groupWait);
+        return true;
+      } catch (e) {
+        _logger.warning("Couldn't pass it on to the group", e);
+        return false;
+      }
+    });
+    _asking = told;
+    if (await told) {
+      if (alone == null || !still()) return;
+      await _answers.stream.first.timeout(groupWait, onTimeout: () {});
+    }
+    if (!still()) return;
+    // Nothing to say after leaving: it's only here then anyway.
+    if (!left) GlobalSnackbar.message((context) => context.l10n.listenTogetherOnlyHere);
+    if (alone != null) await locally(alone);
+  }
+
+  static Future<void> askPlay(Future<void> Function() alone) => _ask(() => _groupRequest("/SyncPlay/Unpause"), alone);
+
+  static Future<void> askPause() => _ask(() => _groupRequest("/SyncPlay/Pause"));
+
+  static Future<void> askSeek(Duration position) =>
+      _ask(() => _groupRequest("/SyncPlay/Seek", {"PositionTicks": position.inMicroseconds * 10}));
+
+  static Future<void> askPrevious(Future<void> Function() alone) => _ask(previous, alone);
+
   static Future<void> _goTo(int index) =>
       _groupRequest("/SyncPlay/SetPlaylistItem", {"PlaylistItemId": _playlistItemIds[index]});
 
@@ -222,7 +294,7 @@ class SyncPlayService {
       .catchError((Object error, StackTrace stack) {
         _logger.warning('Resuming SyncPlay after a failed message', error, stack);
       })
-      .then((_) => _handle(message));
+      .then((_) => locally(() => _handle(message)));
 
   static Future<void> _messages = Future.value();
 
@@ -262,6 +334,7 @@ class SyncPlayService {
       case "GroupDoesNotExist":
         _leftGroup();
       case "StateUpdate":
+        _answered();
         final state = (payload as Map<String, dynamic>)["State"] as String?;
         if (state == "Playing" || state == "Paused") _groupIsPlaying = state == "Playing";
         final current = group.value;
@@ -269,6 +342,7 @@ class SyncPlayService {
           group.add((id: current.id, name: current.name, participants: current.participants, state: state));
         }
       case "PlayQueue":
+        _answered();
         _followingGroup = true;
         try {
           await _loadPlayQueue(payload as Map<String, dynamic>);
@@ -428,6 +502,7 @@ class SyncPlayService {
     final when = DateTime.parse(command["When"] as String);
     final position = Duration(microseconds: (command["PositionTicks"] as int? ?? 0) ~/ 10);
     final delay = when.difference(_serverNow);
+    _answered();
     _scheduledCommand?.cancel();
 
     switch (command["Command"]) {

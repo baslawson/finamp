@@ -20,6 +20,14 @@ class ScrobbleException implements Exception {
   String toString() => message;
 }
 
+/// A service turned down what it was sent, and will again.
+class _RefusedException extends ScrobbleException {
+  _RefusedException(super.message, this.at);
+
+  /// When that was, by the service's own clock.
+  final DateTime at;
+}
+
 /// A listen waiting to be sent, with the services it still has to reach.
 class PendingScrobble {
   PendingScrobble({
@@ -169,7 +177,19 @@ class ScrobbleService {
   }
 
   /// Like [flush], but fails when a service couldn't be reached or turned them away.
-  static Future<void> sendNow() {
+  static Future<void> sendNow() async {
+    // A batch at a time, so a song that ends meanwhile is queued in between.
+    var waiting = await pendingCount();
+    while (true) {
+      await _sendBatch();
+      final left = await pendingCount();
+      // What's left may have to wait for its time, see [_flush].
+      if (left == 0 || left >= waiting) return;
+      waiting = left;
+    }
+  }
+
+  static Future<void> _sendBatch() {
     final sending = _pending.then((_) async {
       if (await _flush() case final failed?) throw failed;
     });
@@ -214,12 +234,11 @@ class ScrobbleService {
     }
     // Each service is tried on its own, so one being down doesn't hold up the other.
     if (lbToken != null) {
-      final batch = queue.where((scrobble) => scrobble.listenBrainz).take(100).toList();
+      // Those from before the phone's clock was set right are refused until their time comes, and would hold up others.
+      final now = DateTime.now();
+      final batch = queue.where((scrobble) => scrobble.listenBrainz && !scrobble.time.isAfter(now)).take(100).toList();
       try {
-        if (batch.isNotEmpty) await _submitListenBrainz(lbToken, batch);
-        for (final scrobble in batch) {
-          scrobble.listenBrainz = false;
-        }
+        if (batch.isNotEmpty) await _sendListenBrainz(lbToken, batch);
       } catch (e) {
         _logger.info("ListenBrainz submit failed, will retry later: $e");
         failed = e;
@@ -266,6 +285,40 @@ class ScrobbleService {
     await prefs.remove(_lbUserKey);
   }
 
+  static DateTime? _httpDate(String? text) {
+    try {
+      return text == null ? null : HttpDate.parse(text);
+    } on HttpException {
+      return null;
+    }
+  }
+
+  /// Sends [batch]. ListenBrainz refuses all of it for one listen it doesn't take, so then they go one by one and that
+  /// one is left out. Not one from the future, as when the phone's clock was ahead: that stays until its time comes.
+  static Future<void> _sendListenBrainz(String token, List<PendingScrobble> batch) async {
+    try {
+      await _submitListenBrainz(token, batch);
+    } on _RefusedException catch (e) {
+      if (batch.length > 1) {
+        _RefusedException? later;
+        for (final scrobble in batch) {
+          try {
+            await _sendListenBrainz(token, [scrobble]);
+          } on _RefusedException catch (e) {
+            later = e;
+          }
+        }
+        if (later != null) throw later;
+        return;
+      }
+      if (batch.single.time.isAfter(e.at)) rethrow;
+      _logger.warning("ListenBrainz doesn't take '${batch.single.track}', leaving it out: $e");
+    }
+    for (final scrobble in batch) {
+      scrobble.listenBrainz = false;
+    }
+  }
+
   static Future<void> _submitListenBrainz(String token, List<PendingScrobble> batch) async {
     final body = {
       "listen_type": batch.length == 1 ? "single" : "import",
@@ -289,6 +342,10 @@ class ScrobbleService {
     final response = await ListenBrainzClient.shared
         .post(Uri.parse("$_listenBrainzApi/submit-listens"), token: token, body: jsonEncode(body))
         .timeout(const Duration(seconds: 20));
+    if (response.statusCode == 400) {
+      final date = response.headers["date"];
+      throw _RefusedException("ListenBrainz error 400", _httpDate(date) ?? DateTime.now());
+    }
     if (response.statusCode != 200) {
       throw ScrobbleException("ListenBrainz error ${response.statusCode}");
     }

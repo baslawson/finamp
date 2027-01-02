@@ -6,6 +6,7 @@ import 'package:background_downloader/background_downloader.dart';
 import 'package:collection/collection.dart';
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/l10n/app_localizations.dart';
+import 'package:finamp/services/background_work.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/loudness_cache.dart';
@@ -588,13 +589,8 @@ class DownloadsService {
       _downloadsLogger.info("Pausing downloads due to connection issues.");
       if (_showConnectionMessage && !FinampSettingsHelper.finampSettings.isOffline) {
         GlobalSnackbar.message((scaffold) => AppLocalizations.of(scaffold)!.connectionInterrupted);
-      } else if (!FinampSettingsHelper.finampSettings.isOffline) {
-        if (Platform.isAndroid) {
-          GlobalSnackbar.message((scaffold) => AppLocalizations.of(scaffold)!.connectionInterruptedBackgroundAndroid);
-        } else {
-          GlobalSnackbar.message((scaffold) => AppLocalizations.of(scaffold)!.connectionInterruptedBackground);
-        }
       }
+      // Nothing to say while the app is away: the system takes its connection then, and it goes on when it's back.
     }
   }
 
@@ -830,7 +826,12 @@ class DownloadsService {
       _isar.writeTxnSync(() {
         syncBuffer.addAll(required ? [stub.isarId] : [], required ? [] : [stub.isarId], viewId);
       });
-      await syncBuffer.executeSyncs();
+      if (keepSlow) {
+        await syncBuffer.executeSyncs();
+      } else {
+        // The user asked for it: it's finished also when they leave the app. The files themselves go on anyway.
+        await BackgroundWork.run((l10n) => l10n.downloadsPreparing, (_) => syncBuffer.executeSyncs());
+      }
       _downloadsLogger.info("Moving to deletes for ${stub.name}.");
       await deleteBuffer.executeDeletes();
       _downloadsLogger.info("Triggering enqueues for ${stub.name}.");

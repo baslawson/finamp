@@ -69,7 +69,6 @@ Future<(List<BaseItemDto>, List<BaseItemDto>)> getSortedPlaylistTracks(
   SortOrder playlistSortOrder = sortConfig.sortOrder;
   SortBy playlistSortBy = sortConfig.sortBy;
   final genreFilter = sortConfig.genreFilter;
-  // TODO can we, and do we want to, support other filter config options?
 
   // Get Playlist Items
   final result = await ref.watch(getAlbumOrPlaylistTracksProvider(parent).future);
@@ -100,6 +99,17 @@ Future<(List<BaseItemDto>, List<BaseItemDto>)> getSortedPlaylistTracks(
     playlistAllTracksSorted = playlistAllTracksSorted.where((track) {
       return track.userData?.isFavorite ?? true;
     }).toList();
+  }
+
+  if (sortConfig.filters.any((filter) => filter.type == ItemFilterType.isUnplayed)) {
+    playlistAllTracksSorted = playlistAllTracksSorted.where((track) => !(track.userData?.played ?? false)).toList();
+  }
+
+  if (sortConfig.filters.any((filter) => filter.type == ItemFilterType.isFullyDownloaded)) {
+    final downloadsService = GetIt.instance<DownloadsService>();
+    playlistAllTracksSorted = playlistAllTracksSorted
+        .where((track) => downloadsService.getTrackDownload(item: track) != null)
+        .toList();
   }
 
   // We now have to re-create a sorted playableItems from the new items order,
